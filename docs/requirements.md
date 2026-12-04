@@ -1,6 +1,6 @@
 # 要求仕様: CLIP STUDIO PAINT ファイル形式ライブラリ
 
-**版**: 1.1（2026-12-03。0 章 上位要求と下位要求を追加）
+**版**: 1.2（2026-12-04。csp-name-splitter の引退を反映）
 **状態**: 承認済み（開発の委任に基づく）
 
 この文書は、CLIP STUDIO PAINT（以下 CSP）の `.clip`（1 枚のキャンバス）と `.cmc`（複数ページ作品）を
@@ -11,13 +11,13 @@
 
 ## 0. 上位要求と下位要求
 
-このリポジトリは name-studio・csp-format・csp-name-splitter でできたプロジェクトの一部です。プロジェクト全体の目的・上位要求・制約・進め方の正本は
+このリポジトリは name-studio・csp-format でできたプロジェクトの一部です（csp-name-splitter は 2026-12-04 に引退し、アーカイブ）。プロジェクト全体の目的・上位要求・制約・進め方の正本は
 name-studio の [docs/requirements/README.md](https://github.com/nanikasheila/name-studio/blob/main/docs/requirements/README.md)
 にあります（ID の決まりもそこ）。この文書では、ほかのリポジトリから要求仕様を `CF-R1` のように呼びます。
 
 ### 0.1 目的（全体の中で）
 
-CSP の形式の知識（解析・仕様・検証）を 1 か所に集め、name-studio（API）と csp-name-splitter（仕様の文書）がそれを使うことで、
+CSP の形式の知識（解析・仕様・検証）を 1 か所に集め、name-studio が API で使うことで、
 **作者の原稿を CSP へ損なわずに渡す**（上位要求 G2）ことを支える。
 
 ### 0.2 担う上位要求
@@ -74,7 +74,7 @@ CSP の形式は公開されていません。これまで 2 つのリポジト�
 | 利害関係者 | 利用場面 |
 |---|---|
 | name-studio（Rust アプリ） | ネームの .clip 読み込み、ページの .clip / .cmc 書き出し、セリフの読み戻し |
-| csp-name-splitter（Python ツール） | ネーム用紙の分割、ページ書き出し |
+| csp-name-splitter（Python ツール。2026-12-04 引退） | ネーム用紙の分割、ページ書き出し（いまは name-studio が担う） |
 | 第三者のツール開発者 | レイヤー画像の取り出し、サムネイル、変換（PNG など）、一括処理 |
 | 形式の研究者 | 仕様書・スキーマ目録・調査ツールで未解明部分を調べる |
 | 作者（ユーザー） | 自分の作品ファイルを壊さずに扱えること |
