@@ -1,7 +1,7 @@
 # csp-format で仕事をするときの決まり（AI エージェント向け）
 
 CLIP STUDIO PAINT（CSP）の `.clip` / `.cmc` を解析し尽くし、検証し、再現できるライブラリです。
-CSP の形式の知識（仕様・解析・検証）の正本はここだけです。name-studio は API（Rust）を使い、csp-name-splitter は自前の Python の読み取りのまま形式の文書（`docs/spec/`）を参照します。
+CSP の形式の知識（仕様・解析・検証）の正本はここだけです。name-studio は API（Rust）を使います（csp-name-splitter は 2026-12-04 に引退し、アーカイブ）。
 
 ## まず読む: 要求定義書
 
