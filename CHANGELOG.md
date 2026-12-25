@@ -8,7 +8,7 @@ raise the minor version).
 
 ## [Unreleased]
 
-## [0.2.0] - unreleased
+## [0.2.0] - 2026-12-25
 
 Update from 0.1.0 if your program reads files it did not make: 0.1.0 can be
 ended by a broken file, and carries libraries with known vulnerabilities
