@@ -141,11 +141,12 @@ pub struct Container {
 }
 
 impl Container {
-    /// Reads and parses a file.
+    /// Reads and parses a file. A file that cannot be read gives [`Error::Io`].
     pub fn read(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();
-        let data =
-            std::fs::read(path).map_err(|error| Error::format(format!("Cannot read {}: {error}", path.display())))?;
+        // The kind is kept, so that a caller can tell a missing file from a broken one.
+        let data = std::fs::read(path)
+            .map_err(|error| std::io::Error::new(error.kind(), format!("Cannot read {}: {error}", path.display())))?;
         Self::parse(data)
     }
 

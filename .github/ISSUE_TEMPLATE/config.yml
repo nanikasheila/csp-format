@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Security / 脆弱性
+    url: https://github.com/nanikasheila/csp-format/security/advisories/new
+    about: Crashes and other problems a hostile file could use. Please report them privately.

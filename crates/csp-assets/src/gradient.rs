@@ -147,7 +147,10 @@ impl GradientData {
             } else if points != 0 {
                 return Err(Error::format("GradationData: curve points without flag 0x10"));
             }
-            stop_extra.push(data[at + 28..at + stop_size as usize].to_vec());
+            let extra = data
+                .get(at + 28..at + stop_size as usize)
+                .ok_or_else(|| Error::format("GradationData: stops run past the end"))?;
+            stop_extra.push(extra.to_vec());
             stops.push(Stop { rgba, flags, position, curve });
         }
         if curve_at > data.len() {
@@ -316,6 +319,14 @@ mod tests {
         assert!(parsed.stops[0].uses_main_color());
         let ramp = parsed.ramp().unwrap();
         assert_eq!(ramp.color(0.0)[3], 1.0);
+    }
+
+    #[test]
+    fn stops_larger_than_the_data_are_an_error() {
+        // One stop said to be 64 bytes, in data that ends after its first 28.
+        let mut bytes = GradientData::new(vec![Stop::rgba8([0, 0, 0, 255], 0.0)]).to_bytes();
+        bytes[4..8].copy_from_slice(&64u32.to_be_bytes());
+        assert!(GradientData::parse(&bytes).is_err());
     }
 
     #[test]

@@ -8,11 +8,12 @@ from __future__ import annotations
 import struct
 import zlib
 
-from ..errors import CspFormatError
+from ..errors import CspFormatError, reads
 
 SIGNATURE = b"\x89C2F\r\n\x1a\n"
 
 
+@reads
 def chunks(data: bytes) -> list[tuple[str, bytes, bool]]:
     """(type, data, CRC matches) per chunk."""
     if not data.startswith(SIGNATURE):
@@ -32,6 +33,7 @@ def chunks(data: bytes) -> list[tuple[str, bytes, bool]]:
     return out
 
 
+@reads
 def summary(data: bytes) -> dict:
     found = chunks(data)
     return {

@@ -78,14 +78,14 @@ impl ClipFile {
             }
             let pixels = match level_image.take() {
                 None => {
-                    let mut full = RgbaImage::new(parameter.width, parameter.height);
+                    let mut full = RgbaImage::try_new(parameter.width, parameter.height)?;
                     full.paste(image, position.0 - origin.0, position.1 - origin.1);
                     full
                 }
                 Some(above) => {
                     let mut halved = above.halve();
                     if (halved.width, halved.height) != (parameter.width, parameter.height) {
-                        halved = halved.resize_area(parameter.width, parameter.height);
+                        halved = halved.try_resize_area(parameter.width, parameter.height)?;
                     }
                     halved
                 }
@@ -352,7 +352,11 @@ impl ClipFile {
         let largest: i64 =
             database
                 .query_row(&format!("SELECT COALESCE(MAX(MainId), 0) FROM {}", quote(table)), [], |row| row.get(0))?;
-        let id = max_index.unwrap_or(0).max(largest) + 1;
+        let id = max_index
+            .unwrap_or(0)
+            .max(largest)
+            .checked_add(1)
+            .ok_or_else(|| Error::format(format!("{table} has no MainId left (the largest is in use)")))?;
         database.execute("UPDATE ElemScheme SET MaxIndex = ?1 WHERE TableName = ?2", (id, table))?;
         Ok(id)
     }
@@ -381,7 +385,7 @@ impl ClipFile {
         let mut attribute = Attribute::new(&parameter, init);
         let external = new_external_id();
         if store {
-            let data = encode(&parameter, Some(&RgbaImage::new(size.0, size.1)), None)?;
+            let data = encode(&parameter, Some(&RgbaImage::try_new(size.0, size.1)?), None)?;
             attribute.set_block_sizes(&data.record_sizes());
             self.set_external(&external, data.to_bytes());
         }

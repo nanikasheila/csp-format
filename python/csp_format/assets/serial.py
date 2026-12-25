@@ -14,10 +14,11 @@ the original bytes; :func:`to_json` gives the JSON form the Rust crate uses.
 """
 from __future__ import annotations
 
+import builtins
 import struct
 from dataclasses import dataclass, field
 
-from ..errors import CspFormatError
+from ..errors import CspFormatError, reads
 
 STRING, BYTES, BOOL, INT, UINT, REAL, ARRAY, OBJECT = 0x06, 0x07, 0x11, 0x13, 0x14, 0x15, 0x48, 0x49
 SIGNATURE = b"\x01\x01\x01\x08typename"
@@ -32,11 +33,13 @@ class Value:
     """A scalar: ``tag`` and ``raw`` (string: str, bytes: bytes, numbers: their stored bytes, real: float)."""
 
     tag: int
-    raw: object
+    raw: str | bytes | float
 
     def as_int(self) -> int:
-        if self.tag == REAL:
+        if isinstance(self.raw, float):
             return int(self.raw)
+        if not isinstance(self.raw, bytes):
+            raise CspFormatError(f"serialisation: tag {self.tag:#04x} is not a number")
         unsigned = int.from_bytes(self.raw, "big")
         if self.tag == INT and len(self.raw) == 4 and unsigned >= 1 << 31:
             return unsigned - (1 << 32)
@@ -59,11 +62,11 @@ class Object:
     @property
     def typename(self) -> str:
         for key, value in self.head:
-            if key == "typename" and isinstance(value, Value) and value.tag == STRING:
+            if key == "typename" and isinstance(value, Value) and isinstance(value.raw, str):
                 return value.raw
         return ""
 
-    def get(self, key: str):
+    def get(self, key: builtins.str):
         for k, value in self.body:
             if k == key:
                 return value
@@ -71,13 +74,13 @@ class Object:
 
     def str(self, key: str) -> str | None:
         value = self.get(key)
-        return value.raw if isinstance(value, Value) and value.tag == STRING else None
+        return value.raw if isinstance(value, Value) and isinstance(value.raw, str) else None
 
-    def int(self, key: str) -> int | None:
+    def int(self, key: builtins.str) -> builtins.int | None:
         value = self.get(key)
         return value.as_int() if isinstance(value, Value) and value.tag in (BOOL, INT, UINT, REAL) else None
 
-    def items(self, key: str) -> list:
+    def items(self, key: builtins.str) -> list:
         value = self.get(key)
         return value.items if isinstance(value, Array) else []
 
@@ -150,6 +153,7 @@ class _Reader:
             return Value(tag, struct.unpack(">d", raw)[0])
         if tag in (ARRAY, OBJECT):
             end = self.sized()
+            result: Array | Object
             if tag == ARRAY:
                 head = self.fields(depth + 1)
                 items = []
@@ -164,6 +168,7 @@ class _Reader:
         raise CspFormatError(f"serialisation: unknown tag {tag:#04x} at {self.at - 1:#x}")
 
 
+@reads
 def parse(data: bytes) -> Document:
     reader = _Reader(data)
     root = reader.object(0)

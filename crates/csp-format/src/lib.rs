@@ -75,7 +75,7 @@
 //! tools and are not part of the stable API.
 
 #![deny(unsafe_code)]
-#![warn(missing_docs)]
+#![warn(missing_docs, missing_debug_implementations)]
 
 pub mod animation;
 #[doc(hidden)]

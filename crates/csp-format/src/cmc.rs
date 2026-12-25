@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::Connection;
 
-use crate::database::{self, Row, select_all};
+use crate::database::{self, ChangeMark, Row, select_all};
 use crate::error::{Result, bail};
 
 /// `CanvasNode.Type` values.
@@ -60,10 +60,23 @@ impl CanvasNode {
     }
 
     /// The page file path relative to the .cmc folder ("page0001.clip").
+    ///
+    /// None when the page has no link, or a link that leaves the folder
+    /// (".." in it): a .cmc from someone else must not point a program at
+    /// other files. The result has only plain names and is never absolute.
+    /// (Links inside the folder on disk, such as symbolic links, are not
+    /// looked at.)
     pub fn relative_path(&self) -> Option<PathBuf> {
-        let link = self.link_path.as_deref()?;
-        let rest = link.strip_prefix(".:").unwrap_or(link);
-        Some(rest.split(':').collect())
+        let mut path = PathBuf::new();
+        for part in self.link_path.as_deref()?.split([':', '/', '\\']) {
+            match part {
+                "" | "." => {}
+                ".." => return None,
+                name if name.contains('\0') => return None,
+                name => path.push(name),
+            }
+        }
+        (!path.as_os_str().is_empty()).then_some(path)
     }
 }
 
@@ -116,17 +129,31 @@ impl CmcProject {
 pub struct CmcFile {
     original: Vec<u8>,
     pub(crate) connection: Connection,
-    pub(crate) modified: bool,
+    at_open: ChangeMark,
     /// The work settings.
     pub project: CmcProject,
     /// Every `CanvasNode` row, in table order (the page order is [`CmcFile::pages`]).
     pub nodes: Vec<CanvasNode>,
 }
 
+impl std::fmt::Debug for CmcFile {
+    /// The settings and the pages, without the file's bytes.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CmcFile")
+            .field("project", &self.project)
+            .field("nodes", &self.nodes)
+            .field("modified", &self.is_modified())
+            .finish_non_exhaustive()
+    }
+}
+
 impl CmcFile {
     /// Reads a .cmc. The file is not kept open or changed.
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
-        Self::from_bytes(std::fs::read(path)?)
+        let path = path.as_ref();
+        let data = std::fs::read(path)
+            .map_err(|error| std::io::Error::new(error.kind(), format!("Cannot read {}: {error}", path.display())))?;
+        Self::from_bytes(data)
     }
 
     /// Parses the bytes of a .cmc (a plain SQLite file).
@@ -135,13 +162,14 @@ impl CmcFile {
             bail!("Not a .cmc (SQLite) file");
         }
         let connection = database::open_bytes(&data)?;
-        let mut file =
-            CmcFile { original: data, connection, modified: false, project: empty_project(), nodes: Vec::new() };
+        let at_open = ChangeMark::of(&connection)?;
+        let mut file = CmcFile { original: data, connection, at_open, project: empty_project(), nodes: Vec::new() };
         file.reload()?;
         Ok(file)
     }
 
-    pub(crate) fn reload(&mut self) -> Result<()> {
+    /// Re-read [`CmcFile::project`] and [`CmcFile::nodes`] after changing the database.
+    pub fn reload(&mut self) -> Result<()> {
         let project = select_all(&self.connection, "Project")?;
         let Some(project) = project.first() else { bail!(".cmc has no Project row") };
         self.project = CmcProject::from_row(project);
@@ -150,6 +178,7 @@ impl CmcFile {
     }
 
     /// The database (in memory; changes are saved by [`CmcFile::save`]).
+    /// Call [`CmcFile::reload`] after changing it.
     pub fn database(&self) -> &Connection {
         &self.connection
     }
@@ -206,9 +235,18 @@ impl CmcFile {
         Ok(slots)
     }
 
-    /// Absolute path of each page file, given the .cmc's folder.
+    /// Path of each page file, given the .cmc's folder. Pages without a link
+    /// are left out; a link that leaves the folder is an error.
     pub fn page_paths(&self, folder: &Path) -> Result<Vec<PathBuf>> {
-        Ok(self.pages()?.iter().filter_map(|node| node.relative_path()).map(|path| folder.join(path)).collect())
+        let mut paths = Vec::new();
+        for node in self.pages()? {
+            match (node.relative_path(), node.link_path.as_deref()) {
+                (Some(path), _) => paths.push(folder.join(path)),
+                (None, None | Some("")) => {}
+                (None, Some(link)) => bail!("Page node {}: the link {link:?} is not inside the folder", node.main_id),
+            }
+        }
+        Ok(paths)
     }
 
     /// The thumbnail CSP shows for a page in the work's page list: the page
@@ -239,6 +277,9 @@ impl CmcFile {
         let mut paths = HashSet::new();
         for node in &pages {
             match node.relative_path() {
+                None if node.link_path.as_deref().is_some_and(|link| !link.is_empty()) => {
+                    findings.push(format!("Page node {}: its LinkPath is not inside the folder", node.main_id))
+                }
                 None => findings.push(format!("Page node {} has no LinkPath", node.main_id)),
                 Some(path) => {
                     if let Some(index) = file_index(&path)
@@ -287,7 +328,6 @@ impl CmcFile {
         if !order.contains(&selected) {
             self.connection.execute("UPDATE CanvasNode SET SelectedIndex = ?1 WHERE MainId = ?2", (first, root))?;
         }
-        self.modified = true;
         self.reload()
     }
 
@@ -315,7 +355,11 @@ impl CmcFile {
                 .ok_or_else(|| crate::Error::format(format!("Canvas node {id} is not a page")))?,
         };
         let main_id = crate::schema::allocate_main_id(&self.connection, "CanvasNode")?;
-        let file_index = self.project.max_canvas_file_index + 1;
+        let file_index = self
+            .project
+            .max_canvas_file_index
+            .checked_add(1)
+            .ok_or_else(|| crate::Error::format("MaxCanvasFileIndex cannot grow"))?;
         let name = format!("page{file_index:04}.clip");
         // Copy the settings columns from an existing page, as CSP's new pages
         // share them.
@@ -358,12 +402,12 @@ impl CmcFile {
 
     /// Something was changed since the file was read.
     pub fn is_modified(&self) -> bool {
-        self.modified
+        self.at_open.passed(&self.connection)
     }
 
     /// The file bytes: the original bytes when nothing changed.
     pub fn to_bytes(&self) -> Result<Vec<u8>> {
-        if !self.modified {
+        if !self.is_modified() {
             return Ok(self.original.clone());
         }
         database::serialize(&self.connection)
@@ -447,6 +491,58 @@ mod tests {
         }
         connection.execute("INSERT INTO ElemScheme VALUES (1, 'CanvasNode', 0, ?1)", [pages as i64 + 1]).unwrap();
         database::serialize(&connection).unwrap()
+    }
+
+    #[test]
+    fn changes_made_through_the_database_are_saved() {
+        let mut file = CmcFile::from_bytes(sample(2)).unwrap();
+        assert!(!file.is_modified());
+        file.database().execute("UPDATE Project SET DefaultPageWidth = 100.0", []).unwrap();
+        assert!(file.is_modified());
+        file.reload().unwrap();
+        assert_eq!(file.project.page_width, 100.0);
+        assert_eq!(CmcFile::from_bytes(file.to_bytes().unwrap()).unwrap().project.page_width, 100.0);
+
+        // A change of the schema alone, which SQLite's row count leaves out.
+        let file = CmcFile::from_bytes(sample(2)).unwrap();
+        file.database().execute_batch("ALTER TABLE Project ADD COLUMN Added INTEGER").unwrap();
+        assert!(file.is_modified());
+        let saved = CmcFile::from_bytes(file.to_bytes().unwrap()).unwrap();
+        assert!(database::has_column(saved.database(), "Project", "Added").unwrap());
+    }
+
+    #[test]
+    fn page_links_stay_inside_the_folder() {
+        let folder = Path::new("work");
+        let with_link = |link: &str| {
+            let file = CmcFile::from_bytes(sample(1)).unwrap();
+            file.database().execute("UPDATE CanvasNode SET LinkPath = ?1 WHERE Type = 2", [link]).unwrap();
+            CmcFile::from_bytes(file.to_bytes().unwrap()).unwrap()
+        };
+        for link in [".:..:..:etc:passwd", "../page0001.clip", ".:sub:..:..:x.clip", "..\\x.clip"] {
+            let file = with_link(link);
+            assert_eq!(file.pages().unwrap()[0].relative_path(), None, "{link}");
+            assert!(file.page_paths(folder).is_err(), "{link}");
+            assert!(file.findings(None).iter().any(|finding| finding.contains("not inside")), "{link}");
+        }
+        for (link, path) in [
+            (".:page0001.clip", "work/page0001.clip"),
+            (".:sub:page0001.clip", "work/sub/page0001.clip"),
+            ("/etc/passwd", "work/etc/passwd"),
+            ("C:\\x.clip", "work/C/x.clip"),
+        ] {
+            assert_eq!(with_link(link).page_paths(folder).unwrap(), [PathBuf::from(path)], "{link}");
+        }
+    }
+
+    #[test]
+    fn a_missing_file_is_an_io_error() {
+        let kind = |error| match error {
+            crate::Error::Io(error) => error.kind(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(kind(CmcFile::open("no-such-file.cmc").unwrap_err()), std::io::ErrorKind::NotFound);
+        assert_eq!(kind(crate::ClipFile::open("no-such-file.clip").unwrap_err()), std::io::ErrorKind::NotFound);
     }
 
     #[test]

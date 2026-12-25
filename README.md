@@ -97,9 +97,22 @@ for (layer, depth) in file.layers.flatten() {
 file.save("copy.clip")?; // 変更がなければ元とバイト一致
 ```
 
-API 文書は `cargo doc --open -p csp-format`（crates.io に出した後は docs.rs）。例は
+API 文書は `cargo doc --open -p csp-format`か [docs.rs](https://docs.rs/csp-format)。例は
 [crates/csp-format/examples/](crates/csp-format/examples/)（レイヤーの一覧と書き出し、描画、作品の新規作成）と
 [crates/csp-assets/examples/](crates/csp-assets/examples/)（サブツールの一覧）。
+
+### 他人から受け取ったファイルを読むとき
+
+壊れたファイルや悪意のあるファイルでも、落ちずにエラーを返す（わざと壊したファイルを CI で読ませている）。使う側で気をつけることは 2 つ。
+
+- メモリーは、ファイルが名乗るキャンバスの大きさに比例する（10,000 x 14,000 画素の合成で数 GB。上限は 2^30 画素）。先に `file.canvas` を見るか、小さく描く。
+- `Error::Io` は「ファイルを読めない」、ほかのエラーは「中身の問題」。Python では `OSError` と `CspFormatError`。
+
+脆弱性の報告は [SECURITY.md](SECURITY.md)。
+
+### ほかで rusqlite を使っているとき
+
+データベースの API は `rusqlite` の接続を渡す。SQLite をリンクできるのは 1 つのプログラムに 1 つだけなので、`csp-format` は rusqlite 0.41〜0.44 を受け入れ、使っている版を `csp_format::rusqlite` として公開している。
 
 ## 構成
 
@@ -135,7 +148,7 @@ cargo test --all
 python -m unittest discover -s python/tests
 ```
 
-公開の手順は [docs/releasing.md](docs/releasing.md)。
+参加の仕方は [CONTRIBUTING.md](CONTRIBUTING.md)、公開の手順は [docs/releasing.md](docs/releasing.md)。
 
 ## ライセンス
 

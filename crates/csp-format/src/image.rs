@@ -13,7 +13,36 @@ pub struct RgbaImage {
     pub pixels: Vec<u8>,
 }
 
+/// The most pixels an image read from a file may have (2^30, a square of
+/// 32 768). CSP's largest canvas is 30 000 pixels a side; a file that claims
+/// more is refused instead of asking for the memory.
+pub const MAX_PIXELS: u64 = 1 << 30;
+
+/// Zeroed memory for `width * height` pixels of `channels` values, or an
+/// error when the image is over [`MAX_PIXELS`] or the memory is not there
+/// (a plain `vec!` would end the process).
+pub(crate) fn pixel_buffer<T: Clone + Default>(width: usize, height: usize, channels: usize) -> Result<Vec<T>> {
+    let count = width
+        .checked_mul(height)
+        .filter(|pixels| *pixels as u64 <= MAX_PIXELS)
+        .and_then(|pixels| pixels.checked_mul(channels))
+        .ok_or_else(|| Error::format(format!("An image of {width}×{height} pixels is too large")))?;
+    // Reserve once to see that it can be had, then let `vec!` take memory
+    // the system has already zeroed.
+    Vec::<T>::new()
+        .try_reserve_exact(count)
+        .map_err(|_| Error::format(format!("Not enough memory for an image of {width}×{height} pixels")))?;
+    Ok(vec![T::default(); count])
+}
+
 impl RgbaImage {
+    /// A transparent image, or an error when it has more than
+    /// [`MAX_PIXELS`] pixels or there is no memory for it. Use this for a
+    /// size that comes from a file.
+    pub fn try_new(width: u32, height: u32) -> Result<Self> {
+        Ok(RgbaImage { width, height, pixels: pixel_buffer(width as usize, height as usize, 4)? })
+    }
+
     /// A transparent image.
     pub fn new(width: u32, height: u32) -> Self {
         RgbaImage { width, height, pixels: vec![0; width as usize * height as usize * 4] }
@@ -58,6 +87,14 @@ impl RgbaImage {
             }
         }
         (x0 != u32::MAX).then_some((x0, y0, x1, y1))
+    }
+
+    /// [`RgbaImage::resize_area`] for a size worked out from a file's values.
+    pub(crate) fn try_resize_area(&self, width: u32, height: u32) -> Result<RgbaImage> {
+        if width as u64 * height as u64 > MAX_PIXELS {
+            return Err(Error::format(format!("An image of {width}×{height} pixels is too large")));
+        }
+        Ok(self.resize_area(width, height))
     }
 
     /// Shrink to `width`×`height` with an area (box) filter on premultiplied colour.
@@ -210,6 +247,11 @@ pub struct GrayImage {
 }
 
 impl GrayImage {
+    /// A black image, or an error when it is too large (as [`RgbaImage::try_new`]).
+    pub fn try_new(width: u32, height: u32) -> Result<Self> {
+        Ok(GrayImage { width, height, pixels: pixel_buffer(width as usize, height as usize, 1)? })
+    }
+
     /// A black (all 0) image.
     pub fn new(width: u32, height: u32) -> Self {
         GrayImage { width, height, pixels: vec![0; width as usize * height as usize] }
@@ -244,11 +286,11 @@ pub fn decode_png(data: &[u8]) -> Result<RgbaImage> {
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut reader = decoder.read_info().map_err(|error| Error::format(format!("PNG: {error}")))?;
     let size = reader.output_buffer_size().ok_or_else(|| Error::format("PNG too large"))?;
-    let mut buffer = vec![0; size];
+    let (width, height) = reader.info().size();
+    let mut image = RgbaImage::try_new(width, height)?;
+    let mut buffer: Vec<u8> = pixel_buffer(size.div_ceil(4), 1, 4)?;
     let info = reader.next_frame(&mut buffer).map_err(|error| Error::format(format!("PNG: {error}")))?;
-    let (width, height) = (info.width, info.height);
     let pixels = &buffer[..info.buffer_size()];
-    let mut image = RgbaImage::new(width, height);
     let count = width as usize * height as usize;
     match info.color_type {
         png::ColorType::Rgba => image.pixels.copy_from_slice(&pixels[..count * 4]),
@@ -292,6 +334,7 @@ mod tests {
         image.fill([100, 100, 100, 255]);
         image.set_pixel(0, 0, [200, 200, 200, 255]);
         let small = image.resize_area(1, 1);
+        assert!(image.try_resize_area(u32::MAX, u32::MAX).is_err());
         assert_eq!(small.pixel(0, 0), [125, 125, 125, 255]);
     }
 }

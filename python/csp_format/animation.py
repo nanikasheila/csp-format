@@ -24,7 +24,7 @@ import zlib
 from dataclasses import dataclass, field
 
 from .clip import _PER_INCH, UNITS
-from .errors import CspFormatError
+from .errors import CspFormatError, reads
 
 TYPES_0100 = ("null", "Byte", "SByte", "UInt16", "Int16", "UInt32", "Int32", "Single", "Double", "String", "Float2",
               "Float3", "Quat", "Matrix44", "Single[]", "Byte[]", "Int32[]", "String[]", "Float2[]", "Float3[]",
@@ -61,10 +61,15 @@ class Node:
         return node
 
 
+#: The most a "cmt " document may unpack to (those CSP writes are some kilobytes).
+MAX_DOCUMENT = 256 << 20
+
+
 def _types(version: str) -> tuple[str, ...]:
     return TYPES_0110 if version == "0110" else TYPES_0100
 
 
+@reads
 def parse_document(data: bytes) -> tuple[str, Node]:
     """``(version, root)`` of a "cmt " document (decompressed)."""
     if data[:4] != b"cmt " or data[8:12] != b"binc":
@@ -146,7 +151,7 @@ def document_bytes(version: str, root: Node) -> bytes:
         if node.kind == "String":
             add(node.value)  # type: ignore[arg-type]
         elif node.kind == "String[]":
-            for text in node.value:  # type: ignore[union-attr]
+            for text in node.value:  # type: ignore[attr-defined]
                 add(text)
         for k, v in node.attributes:
             add(k)
@@ -188,11 +193,16 @@ def document_bytes(version: str, root: Node) -> bytes:
     return b"cmt " + version.encode("ascii") + b"binc" + struct.pack("<I", zlib.crc32(rest) & 0xFFFFFFFF) + rest
 
 
+@reads
 def unpack_chunk(payload: bytes) -> bytes:
     """A mixer's external chunk payload: u64 BE rest, u32 LE zlib length, zlib."""
     if len(payload) < 12 or struct.unpack_from(">Q", payload)[0] != len(payload) - 8:
         raise CspFormatError("cmt chunk lengths do not match")
-    return zlib.decompress(payload[12:])
+    inflater = zlib.decompressobj()
+    document = inflater.decompress(payload[12:], MAX_DOCUMENT)
+    if not inflater.eof:
+        raise CspFormatError("cmt chunk is cut short or too large")
+    return document
 
 
 # -- keys -------------------------------------------------------------------
@@ -245,6 +255,7 @@ class Clip:
     curves: list[Curve]
 
     @classmethod
+    @reads
     def from_root(cls, root: Node) -> "Clip":
         clip = root.find("General", "ActionNodeClip")
         if clip is None:
@@ -262,17 +273,17 @@ class Clip:
                 params[node.attribute("Name") or ""] = node.value
             elif node.name == "FCurve":
                 get = {c.name: c.value for c in node.children}
-                if not isinstance(get.get("Frame"), list) or not isinstance(get.get("Value"), list) \
-                        or len(get["Frame"]) != len(get["Value"]):
+                frames, numbers = get.get("Frame"), get.get("Value")
+                if not isinstance(frames, list) or not isinstance(numbers, list) or len(frames) != len(numbers):
                     raise CspFormatError(f"FCurve {node.attribute('Type')}: Frame and Value do not match")
-                n = len(get["Frame"])
+                n = len(frames)
 
                 def pick(name: str, i: int, default):
                     values = get.get(name)
                     return values[i] if isinstance(values, list) and i < len(values) else default
 
                 curves.append(Curve(node.attribute("Type") or "", node.attribute("Axis"), [
-                    Key(get["Frame"][i], get["Value"][i], pick("LeftSlope", i, 0.0), pick("RightSlope", i, 0.0),
+                    Key(frames[i], numbers[i], pick("LeftSlope", i, 0.0), pick("RightSlope", i, 0.0),
                         pick("Interp", i, "Default"), pick("Tag", i, None)) for i in range(n)]))
         return cls((number("TimeClip", "Start"), number("TimeClip", "End")),
                    (number("MotionClip", "Start"), number("MotionClip", "End")), params, curves)
@@ -363,6 +374,7 @@ class Animation:
     #: reference frame (x, y, width, height) in canvas pixels
     frame: tuple[float, float, float, float]
 
+    @reads
     def frame_state(self, clip, index: int, frame: float) -> FrameState:
         timeline = self.timelines[index]
         t = timeline.ticks(frame)
@@ -385,7 +397,7 @@ class Animation:
             if track.kind == TRACK_CELS:
                 curve = c.curve("ImageCelName")
                 found = curve.evaluate(c.motion_at(t)) if curve else None
-                name = curve.keys[found[1]].tag if found and found[1] is not None else None
+                name = curve.keys[found[1]].tag if curve and found and found[1] is not None else None
                 shown = next((ch.main_id for ch in reversed(layer.children) if ch.name == name), None)
                 state.hidden.update(ch.main_id for ch in layer.children if ch.main_id != shown)
                 state.cels[layer.main_id] = shown
@@ -404,8 +416,8 @@ class Animation:
             elif track.kind == TRACK_CAMERA:
                 center = c.pair("ImageCenter", t, (fw / 2, fh / 2))
                 position = c.pair("ImagePosition", t, (fx + center[0], fy + center[1]))
-                scale = (c.value("ImageScale", t) or 100.0) / 100
-                a, b, cc, d, e, f = keyframe_affine(center, position, (scale, scale), c.value("ImageRotation", t) or 0.0)
+                zoom = (c.value("ImageScale", t) or 100.0) / 100
+                a, b, cc, d, e, f = keyframe_affine(center, position, (zoom, zoom), c.value("ImageRotation", t) or 0.0)
                 state.cameras[layer.main_id] = (a, b, cc - a * fx - b * fy, d, e, f - d * fx - e * fy)
                 opacity = c.value("Opacity", t)
                 if opacity is not None:
@@ -444,6 +456,7 @@ def _frame(clip) -> tuple[float, float, float, float]:
     return x, y, w, h
 
 
+@reads
 def read_animation(clip) -> Animation | None:
     """The animation of an opened :class:`~csp_format.ClipFile`, None without timelines."""
     if not clip.has_table("TimeLine"):

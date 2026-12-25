@@ -169,7 +169,6 @@ impl CmcFile {
         if has_column(connection, "Project", "MaxCanvasFileIndex")? {
             connection.execute("UPDATE Project SET MaxCanvasFileIndex = ?1", [max_file_index(links)])?;
         }
-        self.modified = true;
         self.reload()
     }
 
@@ -179,7 +178,6 @@ impl CmcFile {
             return Ok(false);
         }
         self.connection.execute(&format!("UPDATE Project SET {} = ?1", quote(column)), [value])?;
-        self.modified = true;
         self.reload()?;
         Ok(true)
     }

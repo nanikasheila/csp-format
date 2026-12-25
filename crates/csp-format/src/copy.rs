@@ -189,6 +189,15 @@ pub struct RowCopier<'a> {
     pub new_externals: Vec<(String, Vec<u8>)>,
 }
 
+impl std::fmt::Debug for RowCopier<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RowCopier")
+            .field("source", &self.source)
+            .field("payload_hook", &self.payload_hook.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
 impl<'a> RowCopier<'a> {
     /// A copier reading from `source`. `payload_hook` rewrites external payloads as they are copied; `canvas_id` is the target's `Canvas.MainId`.
     pub fn new(source: &'a ClipFile, payload_hook: Option<&'a PayloadHook<'a>>, canvas_id: i64) -> Result<Self> {
@@ -438,6 +447,16 @@ pub struct CopyLayer<'h> {
     /// Folder the copy goes into (on top of its children); the root folder
     /// when None.
     pub parent: Option<i64>,
+}
+
+impl std::fmt::Debug for CopyLayer<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CopyLayer")
+            .field("payload_hook", &self.payload_hook.is_some())
+            .field("row_hook", &self.row_hook.is_some())
+            .field("parent", &self.parent)
+            .finish()
+    }
 }
 
 impl ClipFile {

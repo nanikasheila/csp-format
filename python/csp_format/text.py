@@ -10,7 +10,7 @@ from __future__ import annotations
 import struct
 from dataclasses import dataclass
 
-from .errors import CspFormatError
+from .errors import CspFormatError, reads
 
 RUN_FONT_SIZE = 11  # character runs with a font size
 FONT_SIZE = 32  # font size × 100 in points (u32)
@@ -84,18 +84,21 @@ class Attributes:
     @property
     def font(self) -> Font | None:
         data = self.get(FONT)
+        if data is None:
+            return None
         try:
-            lead, length = struct.unpack("<HH", data[:4])  # type: ignore[index]
+            lead, length = struct.unpack("<HH", data[:4])
             name = data[4:4 + length]
             (ps_length,) = struct.unpack("<H", data[4 + length:6 + length])
             ps_name = data[6 + length:6 + length + ps_length]
-        except (TypeError, struct.error):
+        except struct.error:
             return None
         if len(name) != length or len(ps_name) != ps_length:
             return None
         return Font(lead, name.decode("utf-8", "replace"), ps_name.decode("utf-8", "replace"))
 
 
+@reads
 def split_array(blob: bytes) -> list[bytes]:
     """Split a ``…Array`` column: ``u32le length`` + bytes, repeated."""
     parts, position = [], 0
@@ -126,6 +129,7 @@ def _blob(row, column: str) -> bytes | None:
     return bytes(value) if isinstance(value, (bytes, bytearray, memoryview)) else None
 
 
+@reads
 def read_blocks(row) -> list[TextBlock]:
     """The text blocks of a ``Layer`` row: the single string and attributes
     first, then one block per entry of the arrays (the arrays hold the other
@@ -134,10 +138,10 @@ def read_blocks(row) -> list[TextBlock]:
     text, attrs = _blob(row, "TextLayerString"), _blob(row, "TextLayerAttributes")
     if text is not None or attrs is not None:
         blocks.append(TextBlock((text or b"").decode("utf-8", "replace"), Attributes.parse(attrs) if attrs else Attributes()))
-    strings = _blob(row, "TextLayerStringArray")
-    attributes = _blob(row, "TextLayerAttributesArray")
-    strings = split_array(strings) if strings is not None else []
-    attributes = split_array(attributes) if attributes is not None else []
+    string_array = _blob(row, "TextLayerStringArray")
+    attribute_array = _blob(row, "TextLayerAttributesArray")
+    strings = split_array(string_array) if string_array is not None else []
+    attributes = split_array(attribute_array) if attribute_array is not None else []
     for index in range(max(len(strings), len(attributes))):
         string = strings[index] if index < len(strings) else b""
         blob = attributes[index] if index < len(attributes) else b""

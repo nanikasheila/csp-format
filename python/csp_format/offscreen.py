@@ -23,7 +23,7 @@ import struct
 import zlib
 from dataclasses import dataclass
 
-from .errors import CspFormatError
+from .errors import CspFormatError, reads
 from .image import Image
 
 BLOCK = 256
@@ -138,7 +138,11 @@ def iter_blocks(payload: bytes, block_bytes: int, inflate=True):
                 raise CspFormatError(f"block {index}: stored length {stored} vs zlib length {zlib_length}")
             raw = payload[position + 8:position + 8 + zlib_length]
             if inflate is True or (callable(inflate) and inflate(index)):
-                raw = zlib.decompress(raw)
+                # At most one byte over what the record says, whatever the stream would give.
+                inflater = zlib.decompressobj()
+                raw = inflater.decompress(raw, raw_size + 1)
+                if not inflater.eof:
+                    raise CspFormatError(f"block {index} is cut short or longer than {raw_size} bytes")
                 if len(raw) != raw_size or len(raw) < block_bytes:
                     raise CspFormatError(f"block {index} has {len(raw)} bytes, expected {raw_size}")
             position += 8 + zlib_length
@@ -150,6 +154,7 @@ def iter_blocks(payload: bytes, block_bytes: int, inflate=True):
         yield index, raw
 
 
+@reads
 def stored_blocks(attribute: bytes, payload: bytes | None) -> list[tuple[int, int, int, int]]:
     """Boxes ``(x0, y0, x1, y1)`` in offscreen pixels of the blocks that store data."""
     if payload is None:
@@ -163,6 +168,7 @@ def stored_blocks(attribute: bytes, payload: bytes | None) -> list[tuple[int, in
     return boxes
 
 
+@reads
 def decode(attribute: bytes, payload: bytes | None, mask: bool = False,
            box: tuple[int, int, int, int] | None = None) -> Image | None:
     """Decode an offscreen to RGBA (not premultiplied).

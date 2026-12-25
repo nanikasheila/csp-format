@@ -58,6 +58,13 @@ the reference C library to reproduce CSP's compressed bytes).
 `ClipFile::save` replaces the path it is given, even the file that was
 opened; keeping the input intact is the caller's job.
 
+A broken or hostile file gives an error, not a crash. Memory follows the
+canvas a file declares (up to 2^30 pixels), so a program that takes files
+from strangers should look at `file.canvas` before drawing.
+
+The database API uses `rusqlite` (0.41 to 0.44, re-exported as
+`csp_format::rusqlite`); only one crate in a program may link SQLite.
+
 ## License
 
 MIT (see `LICENSE`)

@@ -32,6 +32,7 @@ def points(*pairs) -> bytes:
 
 
 def to_bytes(c: sqlite3.Connection) -> bytes:
+    c.commit()  # a backup waits for an open transaction without end
     if hasattr(c, "serialize"):
         return c.serialize()
     import tempfile
@@ -77,7 +78,9 @@ def tool_db() -> bytes:
     c.execute("INSERT INTO Variant(VariantID, BrushSize, BrushSizeEffector, BrushPatternImageArray, VariantShowParam)"
               " VALUES (1, 5.0, ?, ?, ?)", (effector, materials, show))
     c.execute("INSERT INTO Variant(VariantID, BrushSize) VALUES (2, 30.0)")
-    return to_bytes(c)
+    data = to_bytes(c)
+    c.close()
+    return data
 
 
 class SerialTests(unittest.TestCase):
@@ -123,6 +126,7 @@ class ColorSetTests(unittest.TestCase):
 class SubToolTests(unittest.TestCase):
     def test_tree_and_settings(self):
         db = subtool.SubToolDb(tool_db())
+        self.addCleanup(db.close)
         self.assertEqual(db.kind, "toolDb")
         names = [(depth, db.nodes[i].name) for i, depth, _ in db.tree()]
         self.assertEqual(names, [(0, ""), (1, "ペン"), (2, "G-ペン"), (2, "消しゴム")])
@@ -144,6 +148,7 @@ class SubToolTests(unittest.TestCase):
 class ShortcutTests(unittest.TestCase):
     def test_commands_keys_and_tools(self):
         c = sqlite3.connect(":memory:")
+        self.addCleanup(c.close)
         c.executescript(
             "CREATE TABLE workspaceshortcutmenu(_PW_ID INTEGER PRIMARY KEY, menucommandtype TEXT, menucommand TEXT,"
             " shortcut TEXT, modifier INTEGER);"
@@ -164,6 +169,7 @@ class ShortcutTests(unittest.TestCase):
         words = lambda *w: struct.pack(f">{len(w)}I", *w)  # noqa: E731
         common = words(8, 2, 36, 10, 2, 0, 16) + b"\x07" * 16 + words(16, 6, 64, 0)
         c = sqlite3.connect(":memory:")
+        self.addCleanup(c.close)
         c.executescript("CREATE TABLE ModifyKeySetting(_PW_ID INTEGER PRIMARY KEY, InputOperation INTEGER,"
                         " OutputOperation INTEGER, RangeOperation INTEGER, SettingData BLOB);")
         c.execute("INSERT INTO ModifyKeySetting(InputOperation, OutputOperation, RangeOperation, SettingData)"

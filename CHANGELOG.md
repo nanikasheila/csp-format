@@ -8,8 +8,42 @@ raise the minor version).
 
 ## [Unreleased]
 
+## [0.2.0] - unreleased
+
+Update from 0.1.0 if your program reads files it did not make: 0.1.0 can be
+ended by a broken file, and carries libraries with known vulnerabilities
+(RUSTSEC-2026-0459, -0194, -0195).
+
+### Security
+
+- A broken or hostile file gives an error where it ended the process before:
+  a column name or schema that is not UTF-8, a canvas or image of absurd
+  size (the limit is `image::MAX_PIXELS`, 2^30 pixels), a block or document
+  that unpacks to far more than its size, gradient stops past the end of the
+  data (`csp-assets`), positions and ids at the ends of their range.
+- `CmcFile::page_paths`, `page_thumbnail` and the like (and the Python
+  `page_file_paths`) refuse a page link that leaves the work's folder;
+  0.1.0 followed `..`. `CanvasNode::relative_path` is `None` for such a link,
+  and the self-check reports it.
+- Python: a broken file raises `CspFormatError` and nothing else
+  (`__cause__` has the first error); a path that cannot be read still raises
+  `OSError`.
+- [SECURITY.md](SECURITY.md): what counts, and where to report it.
+
+### Fixed
+
+- `CmcFile::save` and `to_bytes` dropped changes made in SQL through
+  `database()`; any change to rows, tables or columns is
+  now saved, as `ClipFile` does. `ClipFile` also sees a column added alone.
+- A file that cannot be opened is `Error::Io` with its `ErrorKind` and the
+  path, not `Error::Format`.
+
 ### Added
 
+- `ClipFile`, `CmcFile` and the other public types have `Debug`.
+- `CmcFile::reload` reads the page list again after a change made in SQL.
+- `RgbaImage::try_new`, `GrayImage::try_new` and `image::MAX_PIXELS`.
+- Python: type information (`py.typed`), and `SubToolDb.close` / `with`.
 - `csp-format`: `ClipFile::pressure_brush_style` (module `brush_style`) gives
   a copy of a brush style whose size follows the pen pressure one to one
   (minimum 0, a straight graph), registering `BrushEffectorGraphData` when the
@@ -17,16 +51,6 @@ raise the minor version).
   its width factor says; with a style whose size does not follow the pressure
   (the vector layers of the built-in templates), CSP drew every point at the
   full size.
-
-### Changed
-
-- `csp-assets`: quick-xml 0.42 (its events are text now; material XML reads as before).
-- Dependencies: the cargo group (#37) and `actions/download-artifact` 8.0.2 (#36).
-
-## [0.2.0] - 2026-11-10
-
-### Added
-
 - `csp-format`: what a writer of pages needed SQL of its own for.
   - 見開き: `ClipFile::make_double_page` (`story::make_double_page`,
     `story::set_thumbnail_canvas_size`, `story::SPREAD_FRAME_FLAG`,
@@ -53,7 +77,11 @@ raise the minor version).
 
 ### Changed
 
-- rusqlite 0.41 (its bundled SQLite fixes RUSTSEC-2026-0459 /
+- rusqlite 0.41 to 0.44 are accepted (`csp_format::rusqlite` is the one in
+  use), so a program with a rusqlite of its own can share it.
+- `csp-assets`: quick-xml 0.42 (its events are text now; material XML reads as before).
+- Dependencies: the cargo group (#37) and `actions/download-artifact` 8.0.2 (#36).
+- rusqlite 0.41 or later (its bundled SQLite fixes RUSTSEC-2026-0459 /
   CVE-2026-119375 in `libsqlite3-sys` 0.38). The minimum Rust version is now
   1.89, as rusqlite 0.41 needs it. `database::serialize` keeps taking
   `&Connection`: it asks SQLite for a copied image itself, since

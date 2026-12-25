@@ -4,6 +4,9 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Advisories appear without a change here (N10).
+  schedule:
+    - cron: "17 3 * * 1"
 
 permissions:
   contents: read
@@ -57,6 +60,59 @@ jobs:
         run: rustup toolchain install 1.89 --profile minimal
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo +1.89 check --workspace --all-targets --locked
+
+  compat:
+    name: Oldest rusqlite that is accepted (0.41)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Rust (the version in rust-toolchain.toml)
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo update -p rusqlite --precise 0.41.0
+      - run: cargo test --all
+
+  broken-files:
+    name: Files broken on purpose give errors (N1)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Rust (the version in rust-toolchain.toml)
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # The same cases for every pull request, so that a failure is its own;
+      # the weekly run looks at new ones.
+      - name: Rust
+        env:
+          FROM: ${{ github.event_name == 'schedule' && github.run_number || 0 }}
+        run: |
+          cargo run --profile checked -p csp-lab --example asset_fixtures -- fixtures
+          cargo run --profile checked -p csp-lab --example broken_files -- --seconds 15 --from "$((FROM * 100000))" python/tests/data/*.clip $(find fixtures -type f)
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Python
+        run: python -m unittest python/tests/test_broken.py
+        env:
+          CSP_FORMAT_CASES: "1500"
+
+  python:
+    name: Python ${{ matrix.python }}
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.10", "3.14"]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m unittest discover -s python/tests -v
+      - name: Types
+        run: |
+          python -m pip install mypy==2.5.0
+          python -m mypy python/csp_format
 
   audit:
     name: Known vulnerabilities in the libraries
@@ -112,6 +168,7 @@ jobs:
       - name: Wheel and sdist carry the license; the sdist's tests pass on their own
         run: |
           python -m zipfile -l dist/*.whl | grep -q 'dist-info/licenses/LICENSE'
+          python -m zipfile -l dist/*.whl | grep -q 'csp_format/py.typed'
           mkdir /tmp/sdist && tar -xzf dist/*.tar.gz -C /tmp/sdist
           cmp /tmp/sdist/*/LICENSE LICENSE
           cd /tmp/sdist/* && python -I -m unittest discover -s tests -v

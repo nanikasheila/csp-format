@@ -10,7 +10,7 @@ use std::path::Path;
 use rusqlite::Connection;
 
 use crate::container::{Container, ContainerWriter, FILE_ID_LENGTH};
-use crate::database::{self, Row, select, select_all, value_as_text};
+use crate::database::{self, ChangeMark, Row, select, select_all, value_as_text};
 use crate::error::{Error, Result, bail};
 use crate::image::{GrayImage, RgbaImage, decode_png};
 use crate::model::{Canvas, Layer, LayerTree, Project};
@@ -68,7 +68,7 @@ enum External {
 pub struct ClipFile {
     container: Container,
     database: Connection,
-    changes_at_open: u64,
+    at_open: ChangeMark,
     externals: Vec<(String, External)>,
     externals_changed: bool,
     /// Replaces the container's file id on save (see [`ClipFile::set_file_id`]).
@@ -81,8 +81,24 @@ pub struct ClipFile {
     pub layers: LayerTree,
 }
 
+impl std::fmt::Debug for ClipFile {
+    /// A summary: the canvas and the number of layers and chunks.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClipFile")
+            .field("width_px", &self.canvas.width_px)
+            .field("height_px", &self.canvas.height_px)
+            .field("layers", &self.layers.layers.len())
+            .field("externals", &self.externals.len())
+            .field("modified", &self.is_modified())
+            .finish_non_exhaustive()
+    }
+}
+
 impl ClipFile {
     /// Reads and parses a file. The file is not kept open or changed.
+    ///
+    /// A file that cannot be read gives [`Error::Io`], one that is not a
+    /// readable .clip [`Error::Format`] or [`Error::Sqlite`].
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         Self::from_container(Container::read(path)?)
     }
@@ -95,7 +111,7 @@ impl ClipFile {
     /// Opens the database of a parsed container and reads the typed views.
     pub fn from_container(container: Container) -> Result<Self> {
         let database = database::open_bytes(container.sqlite()?)?;
-        let changes_at_open = database.total_changes();
+        let at_open = ChangeMark::of(&database)?;
         let externals = container
             .external_chunks()
             .map(|chunk| {
@@ -119,7 +135,7 @@ impl ClipFile {
         Ok(ClipFile {
             container,
             database,
-            changes_at_open,
+            at_open,
             externals,
             externals_changed: false,
             file_id: None,
@@ -257,13 +273,19 @@ impl ClipFile {
     /// are decoded.
     pub fn layer_pixels_in_box(&self, layer: &Layer, region: (i64, i64, i64, i64)) -> Result<RgbaImage> {
         let (x0, y0, x1, y1) = region;
+        let (width, height) = crate::offscreen::region_size(region)?;
         let base = if layer.render_mipmap == 0 { None } else { self.mipmap_base(layer.render_mipmap)? };
         match base {
             Some(offscreen) => {
                 let (ox, oy) = layer.pixel_origin();
-                offscreen.to_rgba_region((x0 - ox, y0 - oy, x1 - ox, y1 - oy))
+                offscreen.to_rgba_region((
+                    x0.saturating_sub(ox),
+                    y0.saturating_sub(oy),
+                    x1.saturating_sub(ox),
+                    y1.saturating_sub(oy),
+                ))
             }
-            None => Ok(RgbaImage::new((x1 - x0).max(0) as u32, (y1 - y0).max(0) as u32)),
+            None => RgbaImage::try_new(width, height),
         }
     }
 
@@ -362,7 +384,7 @@ impl ClipFile {
             || self
                 .file_id
                 .is_some_and(|id| Some(id.as_slice()) != self.container.head.as_ref().map(|h| h.file_id.as_slice()))
-            || self.database.total_changes() != self.changes_at_open
+            || self.at_open.passed(&self.database)
     }
 
     /// The file's bytes. Unchanged files are returned as read.
@@ -437,6 +459,36 @@ fn update_external_index(database: &Connection, offsets: &HashMap<String, u64>) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_column_alone_is_a_change() {
+        let file = ClipFile::create(&crate::NewCanvas::default()).unwrap();
+        let file = ClipFile::from_bytes(file.to_bytes().unwrap()).unwrap();
+        assert!(!file.is_modified());
+        file.database().execute_batch("ALTER TABLE Project ADD COLUMN Added INTEGER").unwrap();
+        let saved = ClipFile::from_bytes(file.to_bytes().unwrap()).unwrap();
+        assert!(database::has_column(saved.database(), "Project", "Added").unwrap());
+    }
+
+    #[test]
+    fn a_column_name_that_is_not_utf8_is_an_error() {
+        let mut data = ClipFile::create(&crate::NewCanvas::default()).unwrap().to_bytes().unwrap();
+        let name = b"CanvasResolution";
+        let at = data.windows(name.len()).position(|bytes| bytes == name).unwrap();
+        data[at] = 0xff;
+        assert!(ClipFile::from_bytes(data).unwrap_err().to_string().contains("not UTF-8"));
+    }
+
+    #[test]
+    fn a_huge_canvas_is_an_error_to_draw() {
+        let file = ClipFile::create(&crate::NewCanvas::default()).unwrap();
+        file.database()
+            .execute("UPDATE Canvas SET CanvasUnit = 0, CanvasWidth = 1000000, CanvasHeight = 1000000", [])
+            .unwrap();
+        let file = ClipFile::from_bytes(file.to_bytes().unwrap()).unwrap();
+        let error = crate::render::render(&file, Default::default()).unwrap_err();
+        assert!(error.to_string().contains("too large"));
+    }
 
     #[test]
     fn new_external_ids_are_indexed_as_text() {

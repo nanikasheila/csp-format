@@ -243,7 +243,9 @@ impl Layer {
         let folder_flags = row.int("LayerFolder");
         let kind = classify(&row, main_id, layer_type, folder_flags, vector_layers);
         let visibility = row.int("LayerVisibility");
-        let pair = |x: &str, y: &str| (row.int(x), row.int(y));
+        // CSP's offsets are 32-bit; held to that, sums of them cannot overflow.
+        let offset = |column: &str| row.int(column).clamp(i32::MIN.into(), i32::MAX.into());
+        let pair = |x: &str, y: &str| (offset(x), offset(y));
         Layer {
             main_id,
             name: row.text("LayerName").unwrap_or_default(),

@@ -580,7 +580,6 @@ pub fn blank_work(setup: &PageSetup) -> Result<CmcFile> {
         "UPDATE CanvasNode SET LinkUnit = 2, LinkWidth = ?1, LinkHeight = ?2, LinkResolution = ?3 WHERE Type = 2",
         (setup.canvas_mm[0], setup.canvas_mm[1], setup.resolution),
     )?;
-    work.modified = true;
     work.reload()?;
     Ok(work)
 }

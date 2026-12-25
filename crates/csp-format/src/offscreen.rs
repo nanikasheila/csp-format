@@ -427,7 +427,10 @@ impl Block {
     /// The decompressed block; None when it is not stored.
     pub fn inflate(&self) -> Result<Option<Vec<u8>>> {
         let Some(zlib) = &self.zlib else { return Ok(None) };
-        let mut raw = Vec::with_capacity(self.raw_size as usize);
+        // The size is the file's claim: zlib packs at most about 1032 to 1,
+        // so ask for no more than the stored bytes can give.
+        let most = zlib.len().saturating_mul(1032).saturating_add(64);
+        let mut raw = Vec::with_capacity((self.raw_size as usize).min(most));
         ZlibDecoder::new(zlib.as_slice())
             .take(self.raw_size as u64 + 1)
             .read_to_end(&mut raw)
@@ -609,6 +612,15 @@ pub fn compress(raw: &[u8]) -> Vec<u8> {
     crate::zlib::compress(raw).expect("compressing in memory")
 }
 
+/// Width and height of a box `(x0, y0, x1, y1)`; 0 where it is empty.
+pub(crate) fn region_size((x0, y0, x1, y1): (i64, i64, i64, i64)) -> Result<(u32, u32)> {
+    let side = |from: i64, to: i64| u32::try_from(to.checked_sub(from)?.max(0)).ok();
+    match (side(x0, x1), side(y0, y1)) {
+        (Some(width), Some(height)) => Ok((width, height)),
+        _ => Err(Error::format(format!("The box ({x0}, {y0}, {x1}, {y1}) is too large"))),
+    }
+}
+
 /// A decoded offscreen.
 #[derive(Debug, Clone)]
 pub struct Offscreen {
@@ -662,7 +674,7 @@ impl Offscreen {
         if !matches!(kind, PixelKind::Color | PixelKind::Gray | PixelKind::Monochrome | PixelKind::Alpha) {
             bail!("Unknown pixel layout (channel order {:#x})", p.channel_order);
         }
-        let mut image = RgbaImage::new(p.width, p.height);
+        let mut image = RgbaImage::try_new(p.width, p.height)?;
         if let Some(init) = self.attribute.init_color()
             && init.do_initialize
         {
@@ -724,7 +736,8 @@ impl Offscreen {
             bail!("Unknown pixel layout (channel order {:#x})", p.channel_order);
         }
         let (x0, y0, x1, y1) = region;
-        let mut image = RgbaImage::new((x1 - x0).max(0) as u32, (y1 - y0).max(0) as u32);
+        let (width, height) = region_size(region)?;
+        let mut image = RgbaImage::try_new(width, height)?;
         // The part of the box inside the offscreen.
         let inside = (x0.max(0), y0.max(0), x1.min(p.width as i64), y1.min(p.height as i64));
         if inside.0 >= inside.2 || inside.1 >= inside.3 {
@@ -734,7 +747,7 @@ impl Offscreen {
         if let Some(init) = self.attribute.init_color()
             && init.do_initialize
         {
-            let mut fill = RgbaImage::new((inside.2 - inside.0) as u32, (inside.3 - inside.1) as u32);
+            let mut fill = RgbaImage::try_new((inside.2 - inside.0) as u32, (inside.3 - inside.1) as u32)?;
             fill.fill([255, 255, 255, (init.alpha & 0xff) as u8]);
             image.paste(&fill, inside.0 - x0, inside.1 - y0);
         }
@@ -781,7 +794,7 @@ impl Offscreen {
             }
             v
         };
-        let mut image = RgbaImage::new(reduce(p.width), reduce(p.height));
+        let mut image = RgbaImage::try_new(reduce(p.width), reduce(p.height))?;
         let init = self.attribute.init_color().filter(|init| init.do_initialize).map(|init| (init.alpha & 0xff) as u8);
         match (init, mask) {
             (Some(alpha), false) => image.fill([255, 255, 255, alpha]),
@@ -808,7 +821,7 @@ impl Offscreen {
     /// The first plane as an 8-bit image (masks: 0 = hidden, 255 = shown).
     pub fn to_alpha(&self) -> Result<GrayImage> {
         let p = self.parameter;
-        let mut image = GrayImage::new(p.width, p.height);
+        let mut image = GrayImage::try_new(p.width, p.height)?;
         if let Some(init) = self.attribute.init_color()
             && init.do_initialize
         {
