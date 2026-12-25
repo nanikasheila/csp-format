@@ -114,6 +114,8 @@ API 文書は `cargo doc --open -p csp-format`か [docs.rs](https://docs.rs/csp-
 
 データベースの API は `rusqlite` の接続を渡す。SQLite をリンクできるのは 1 つのプログラムに 1 つだけなので、`csp-format` は rusqlite 0.41〜0.44 を受け入れ、使っている版を `csp_format::rusqlite` として公開している。
 
+Cargo が 2 つの版を選んで型が合わないとき（「expected `rusqlite::Connection`, found `csp_format::rusqlite::Connection`」）は、余分な版を自分の版に合わせる。例: `cargo update -p rusqlite@0.43.0 --precise 0.42.0`
+
 ## 構成
 
 | パス | 内容 |
