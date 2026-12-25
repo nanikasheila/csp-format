@@ -8,6 +8,20 @@ raise the minor version).
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-25
+
+Documentation only; the code is that of 0.2.0.
+
+### Changed
+
+- The READMEs say what was checked and what was not: how close rendering
+  comes to CSP's previews (V3), and that gradient sets and materials were
+  not loaded in CSP (W3). They no longer say that every rule was checked.
+- How to align two versions of rusqlite (`cargo update --precise`).
+- The specification, requirements and migration notes are brought up to date
+  (name-studio has moved to these crates, csp-name-splitter is retired).
+- `csp-format`: the module table of the API documentation lists `brush_style`.
+
 ## [0.2.0] - 2026-12-25
 
 Update from 0.1.0 if your program reads files it did not make: 0.1.0 can be
@@ -101,7 +115,7 @@ ended by a broken file, and carries libraries with known vulnerabilities
 - The repository moved from `nanikasheila/CLIP_STUDIO_PAINT_Format` to
   `nanikasheila/csp-format`, so that its name matches the packages and does
   not carry the product name. GitHub forwards the old URLs. The repository
-  and homepage links in the crate and PyPI metadata change with the next
+  and homepage links in the crate and PyPI metadata change with this
   release; the 0.1.0 pages keep the old links, which still work.
 
 ## [0.1.0] - 2026-10-26
@@ -144,6 +158,7 @@ First release.
   crate; `csp_format.assets` for the files of `csp-assets`.
 - The sdist carries the tests and their synthetic files.
 
-[Unreleased]: https://github.com/nanikasheila/csp-format/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/nanikasheila/csp-format/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/nanikasheila/csp-format/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/nanikasheila/csp-format/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/nanikasheila/csp-format/releases/tag/v0.1.0

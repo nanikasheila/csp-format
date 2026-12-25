@@ -47,7 +47,7 @@ dependencies = [
 
 [[package]]
 name = "csp-assets"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "csp-format",
  "encoding_rs",
@@ -60,7 +60,7 @@ dependencies = [
 
 [[package]]
 name = "csp-format"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "flate2",
  "libc",
@@ -74,7 +74,7 @@ dependencies = [
 
 [[package]]
 name = "csp-lab"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "csp-assets",
  "csp-format",
@@ -85,7 +85,7 @@ dependencies = [
 
 [[package]]
 name = "cspf"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "csp-assets",
  "csp-format",

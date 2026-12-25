@@ -118,7 +118,8 @@
 - `Project` の行は上の意味のとおりに書く（表現色はカラー、作品情報の書式は CSP の既定）。`BookBindWarning` は 0 で書き、CSP が計算する
 - ページは `ClipFile::create`（R13）で作り、単位を mm にして、トンボの列（`CropFrame*`、`SafeFrameShow`）を足し、位置・左右・作品情報を書く。
   ページの画素の大きさは mm × dpi ÷ 25.4 を四捨五入（CSP と同じ）
-- 作品情報とノンブルのレイヤー（LayerType 800 のテキスト）は作らない。作品名などは `.cmc` と各ページの `ComicStory*` に入るので、
+- `NewWork`（`cspf new-work`）は、作品情報とノンブルのレイヤー（LayerType 800 のテキスト）を作らない。レイヤーごと作るときは、CSP が保存したページを元にする `blank::blank_page`・`blank::blank_work` を使う。
+  `NewWork` でも、作品名などは `.cmc` と各ページの `ComicStory*` に入るので、
   CSP で作品の基本設定の「ページごとに変更された設定をリセットする」を使うと、CSP が全ページにレイヤーを作る（V8 4 章）
 - 作品の基本設定の画面の解像度は 350・600 dpi の一覧から選ぶ形で、ほかの値（300 dpi など）の作品では欄が空になる（値は保たれる）
 - 表紙のある作品は作れない（表紙のページと `DefaultCover*` の列が要る）

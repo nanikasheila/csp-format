@@ -68,7 +68,7 @@
 //! | Files | [`clip`], [`cmc`], [`container`], [`database`], [`schema`], [`version`] |
 //! | Layers | [`model`], [`offscreen`], [`vector`], [`text`], [`gradient`], [`correction`], [`effect`], [`tone`], [`material`] |
 //! | Animation | [`animation`], [`cmt`] |
-//! | Writing | [`create`], [`edit`], [`copy`], [`work`], [`cmc_pages`], [`blank`], [`story`], [`vector_build`] |
+//! | Writing | [`create`], [`edit`], [`copy`], [`work`], [`cmc_pages`], [`blank`], [`story`], [`vector_build`], [`brush_style`] |
 //! | Output | [`render`], [`verify`], [`image`] |
 //!
 //! Items hidden from these docs are used by the project's investigation

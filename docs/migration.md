@@ -97,7 +97,7 @@ pip install "csp-format @ git+https://github.com/nanikasheila/csp-format#subdire
 | `DROPPED_LAYER_LINKS` の列を 0 にする | NULL にする | clip-core は 0 を入れる。`ComicFrameLineMipmap` が 0 のベクターレイヤーは、CSP が描くときに落ちる（実ファイルで確認。NULL なら開ける） |
 | `brush_style_of(payload)` | `VectorData::parse(payload)?.brush_style()` | 88 バイトのヘッダー（最も多い形）では +72 を読む。clip-core は +76（ブラシの大きさの f64 の上位）を読んでいた |
 | `NewText` / `retarget_*` / `text_color` | `Attributes::set` / `set_bbox` / `clear_render_offscreen` | 本文を変えたら `clear_render_offscreen` で CSP に描き直させる |
-| `subtool::read_sub_tools`（.sut） | なし | ブラシの設定は .clip 内の `BrushStyle` を `stroke` が読む。.sut はアプリ側に残す |
+| `subtool::read_sub_tools`（.sut） | `csp_assets::subtool::SubToolDb` | .sut とツールのデータベースは別の crate `csp-assets` が読み書きする。.clip 内のブラシの設定（`BrushStyle`）は `stroke` が読む |
 
 ### 3.3 レイヤー種別の違い
 
