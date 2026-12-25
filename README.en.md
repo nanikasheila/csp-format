@@ -9,9 +9,9 @@ and materials, and the CLI `cspf`. A Python reader that needs only the
 standard library is in [python/](python/README.md).
 
 The format is not published. The specification was written from observing
-real files, and every rule was checked against real files: 719 works saved
-by CSP versions from 2017 to 2026, and files made in CLIP STUDIO PAINT EX for
-each feature.
+real files and checked against 719 canvases saved from 2017 to 2026 and
+files made in CLIP STUDIO PAINT EX. It marks what is still a guess or not
+understood.
 
 Not made or endorsed by CELSYS. CLIP STUDIO PAINT is a trademark of CELSYS, Inc.
 
@@ -35,12 +35,12 @@ comments are in English.
 | Text (strings and attributes) | yes | byte-identical | 8,344 blocks |
 | Stored preview | PNG | — | 719 files |
 | .cmc (page list, work settings) | yes | reorder, add, remove | 42 works, opened in CSP EX |
-| Rendering (blend modes, clipping, masks, effects, corrections, gradients) | PNG | — | 719 files against their previews |
+| Rendering (blend modes, clipping, masks, effects, corrections, gradients) | PNG | — | 719 files against their previews: at least 30 dB for 92.1% of the 279 without vectors, text, corrections or 3D, and for 13.5% of the 416 with vectors or text ([V3](docs/validation/V3-render.md)) |
 | Editing (pixels, name, opacity, blend mode, visibility, adding and removing layers and folders) | — | yes | opened in CSP |
 | New canvases and works (with story info and nombre) | — | yes | opened in CSP |
 | Copying layers between files (vector and text included) | — | yes | opened in CSP EX |
 | Animation (timelines, cels, keyframes, 2D camera) | per-frame rendering | frame rate, range, cels | CSP's image-sequence export |
-| Sub tools, auto actions, colour / gradient sets, materials (`csp-assets`) | yes | byte-identical | loaded in CSP EX |
+| Sub tools, auto actions, colour / gradient sets, materials (`csp-assets`) | yes | byte-identical | sub tools, auto actions and colour sets loaded in CSP EX; gradient sets compared with what CSP shows; materials not loaded in CSP ([W3](docs/assets/validation/W3-csp.md)) |
 
 What is approximate or not drawn (vector line shapes, text CSP did not
 render, some layer effects, 3D) is listed in [the specification](docs/spec/README.md).
@@ -51,7 +51,7 @@ render, some layer effects, 3D) is listed in [the specification](docs/spec/READM
 |---|---|
 | Rust library | `cargo add csp-format` (and `cargo add csp-assets`) |
 | CLI | a binary from the [releases](https://github.com/nanikasheila/csp-format/releases) (Windows, macOS, Linux) or `cargo install cspf` |
-| Python (reading) | `pip install csp-format` |
+| Python 3.10 or newer (reading) | `pip install csp-format` |
 | Other languages | the JSON of `cspf inspect` / `layers` / `anim` and the PNGs of `extract` / `render` |
 
 For the latest main: `csp-format = { git = "https://github.com/nanikasheila/csp-format" }`, or clone and

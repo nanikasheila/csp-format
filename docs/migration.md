@@ -4,6 +4,8 @@ name-studio（Rust の `clip-core`）と csp-name-splitter（Python の `name_sp
 それぞれ CSP 形式の読み書きを自前で持っている。どちらも csp-name-splitter の Python 実装が起点で、
 このリポジトリの `csp-format`（Rust）と `csp_format`（Python）はその規則を実ファイル 719 件で確かめ、広げたものにあたる。
 
+**いまの状態**: name-studio の移行は済み（[Issue #20](https://github.com/nanikasheila/csp-format/issues/20)）、csp-name-splitter は 2026-12-04 に引退した。以下は移行のときの手順と API の対応の記録。
+
 この文書は、形式の部分をこのリポジトリへ寄せ、アプリの部分（ネームの分割・配置・書き出しの流れ）を各リポジトリに残すための手順をまとめる。
 
 ## 1. 方針
@@ -24,7 +26,7 @@ Rust（name-studio）:
 csp-format = { git = "https://github.com/nanikasheila/csp-format", rev = "<main のコミット>" }
 ```
 
-両者とも `rusqlite 0.40`（`bundled`, `serialize`）と `png 0.18` を使うので、依存の重複は増えない。
+`csp-format` は `rusqlite` 0.41〜0.44（`bundled`, `serialize`）を使う。ほかでも rusqlite を使うときの版の合わせ方は [README](../README.md#ほかで-rusqlite-を使っているとき) にある。
 `flate2` は csp-format が C の zlib（`libz-sys`、static）を使う。CSP と同じ圧縮結果でブロックをバイト一致で書き戻すためで、ビルドに C コンパイラが要る。
 
 Python（csp-name-splitter）:
@@ -95,7 +97,7 @@ pip install "csp-format @ git+https://github.com/nanikasheila/csp-format#subdire
 | `DROPPED_LAYER_LINKS` の列を 0 にする | NULL にする | clip-core は 0 を入れる。`ComicFrameLineMipmap` が 0 のベクターレイヤーは、CSP が描くときに落ちる（実ファイルで確認。NULL なら開ける） |
 | `brush_style_of(payload)` | `VectorData::parse(payload)?.brush_style()` | 88 バイトのヘッダー（最も多い形）では +72 を読む。clip-core は +76（ブラシの大きさの f64 の上位）を読んでいた |
 | `NewText` / `retarget_*` / `text_color` | `Attributes::set` / `set_bbox` / `clear_render_offscreen` | 本文を変えたら `clear_render_offscreen` で CSP に描き直させる |
-| `subtool::read_sub_tools`（.sut） | なし | ブラシの設定は .clip 内の `BrushStyle` を `stroke` が読む。.sut はアプリ側に残す |
+| `subtool::read_sub_tools`（.sut） | `csp_assets::subtool::SubToolDb` | .sut とツールのデータベースは別の crate `csp-assets` が読み書きする。.clip 内のブラシの設定（`BrushStyle`）は `stroke` が読む |
 
 ### 3.3 レイヤー種別の違い
 

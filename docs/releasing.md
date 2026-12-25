@@ -71,7 +71,7 @@ python -m twine upload dist/*
 
 main で直しただけでは、crates.io と PyPI を使う人には届かない（N10）。依存か自分のコードの脆弱性を直したら、
 互換性のある版（0.2.0 → 0.2.1）をすぐ出す。毎週の `cargo audit` が失敗したら、それが合図。
-CHANGELOG の節に「公開したが main にだけある」版を残さない。
+CHANGELOG に日付の入った版は、必ず公開する（main にだけある版を残さない）。
 
 ## 公開後
 

@@ -4,9 +4,9 @@ Read, verify and write CLIP STUDIO PAINT files: canvases (`.clip`) and
 multi-page works (`.cmc`).
 
 The format is not published. This crate was written from observing real
-files, and every rule in it was checked against them (719 files from CSP
-versions of 2017 to 2026, and files made in CLIP STUDIO PAINT EX for each
-feature). The specification and the validation records are in the
+files and checked against 719 canvases saved from 2017 to 2026 and files made
+in CLIP STUDIO PAINT EX. The specification, which marks what is still a
+guess, and the validation records are in the
 [repository](https://github.com/nanikasheila/csp-format).
 
 Not made or endorsed by CELSYS. CLIP STUDIO PAINT is a trademark of CELSYS, Inc.

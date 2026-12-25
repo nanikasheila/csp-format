@@ -4,7 +4,7 @@
 
 CLIP STUDIO PAINT のファイル（`.clip` / `.cmc`）を読み・検証し・書き戻すための Rust ライブラリ `csp-format` と CLI `cspf`。
 サブツール・オートアクション・カラーセット・グラデーションセット・素材は `csp-assets` で扱う。
-形式は公開されていないため、実ファイルの観察から仕様を起こし、実ファイルでの検証で確かめている。
+形式は公開されていないため、実ファイルの観察から仕様を起こし、実ファイルと CSP で確かめている。確かめていない推測と未解明の項目は、仕様書でそう分かるようにしている。
 
 CELSYS の公式のものではなく、CELSYS の承認も受けていない。CLIP STUDIO PAINT は株式会社セルシスの商標。
 
@@ -12,7 +12,7 @@ CELSYS の公式のものではなく、CELSYS の承認も受けていない。
 - 仕様書: [docs/spec/](docs/spec/)（未解明の項目の一覧を含む）
 - 検証の記録: [docs/validation/](docs/validation/)（実ファイル 719 件の集計: [V1-corpus.md](docs/validation/V1-corpus.md)、描画: [V3-render.md](docs/validation/V3-render.md)）
 - Python の読み取り実装: [python/](python/README.md)（標準ライブラリだけ）
-- 既存リポジトリ（name-studio / csp-name-splitter）からの移行: [docs/migration.md](docs/migration.md)
+- 以前の実装（name-studio の `clip-core`、引退した csp-name-splitter）との API の対応と移行の記録: [docs/migration.md](docs/migration.md)
 
 ## できること
 
@@ -26,12 +26,12 @@ CELSYS の公式のものではなく、CELSYS の承認も受けていない。
 | テキスト（本文・属性） | ○ | ○ バイト一致 | 8,344 ブロック |
 | 保存されたプレビュー | ○ PNG | — | 719 件 |
 | .cmc（ページ一覧・作品設定） | ○ | ○ 並べ替え・追加・削除 | 42 件、CSP EX で開いて確認 |
-| 合成描画（合成モード・クリッピング・マスク・効果・色調補正・グラデーション） | ○ PNG | — | 719 件をプレビューと比較（V3） |
+| 合成描画（合成モード・クリッピング・マスク・効果・色調補正・グラデーション） | ○ PNG | — | 719 件をプレビューと比較。ベクター・テキスト・色調補正・3D のない 279 件は 92.1% が 30 dB 以上、ベクターかテキストのある 416 件は 13.5%（[V3](docs/validation/V3-render.md)） |
 | 編集（画素・名前・不透明度・合成モード・表示、レイヤーとフォルダーの追加・削除） | — | ○ | CSP で開いて確認（V6） |
 | 新規作成（大きさ・解像度・用紙の色、作品と作品情報・ノンブル） | — | ○ | CSP で開いて確認（V6・V8） |
 | レイヤーのファイル間コピー（ベクター・テキストを含む） | — | ○ | CSP EX で開いて確認（[移行の記録](docs/migration.md)） |
 | アニメーション（タイムライン・セル・キーフレーム・2D カメラ） | ○ フレームごとの描画 | ○ フレームレート・再生範囲・セル | CSP の連番書き出しと比較（V6c） |
-| サブツール・オートアクション・カラーセット・グラデーションセット・素材（`csp-assets`） | ○ | ○ バイト一致 | CSP EX で読み込んで確認（[W3](docs/assets/validation/W3-csp.md)） |
+| サブツール・オートアクション・カラーセット・グラデーションセット・素材（`csp-assets`） | ○ | ○ バイト一致 | サブツール・オートアクション・カラーセットは CSP EX で読み込んで確認。グラデーションセットは表示と値を比べた。素材は CSP での読み込みを確かめていない（[W3](docs/assets/validation/W3-csp.md)） |
 
 描画で近似のもの・描かないもの（ベクターの線の形、CSP が描いた画像のないテキスト、一部のレイヤー効果、3D）は [仕様書の未解明の項目](docs/spec/README.md#未解明の項目) にある。
 
@@ -41,7 +41,7 @@ CELSYS の公式のものではなく、CELSYS の承認も受けていない。
 |---|---|
 | Rust のライブラリ | `cargo add csp-format`（サブツールなどは `cargo add csp-assets`） |
 | CLI | [リリース](https://github.com/nanikasheila/csp-format/releases)の実行ファイル（Windows / macOS / Linux）か `cargo install cspf` |
-| Python（読み取りだけ） | `pip install csp-format` |
+| Python 3.10 以上（読み取りだけ） | `pip install csp-format` |
 | ほかの言語 | `cspf inspect` / `layers` / `anim` などの JSON 出力、`extract` / `render` の PNG 出力を使う |
 
 main の最新を使うときは `csp-format = { git = "https://github.com/nanikasheila/csp-format" }`、または clone して `cargo build --release -p cspf`。
@@ -74,6 +74,8 @@ cspf new OUT.clip --size 1000x1400 --dpi 350 [--image PNG]   # 新規作成
 cspf new-work DIR NAME --trim 182x257 --dpi 600 --pages 8 --spreads --bind right --start left   # 作品（.cmc）の新規作成
 cspf add-layer FILE PNG OUT [--name NAME] [--at X,Y]         # ラスターレイヤーを追加
 cspf set FILE ID OUT --opacity 50 --blend 2                  # 属性の変更
+cspf frames FILE OUT_DIR     # アニメーションのフレームを PNG で
+cspf asset help              # サブツール・オートアクション・カラーセット・グラデーションセット・素材
 cspf corpus ROOT OUT.jsonl [--render]   # フォルダー内の全ファイルを検査（再開可能）
 ```
 
@@ -97,7 +99,7 @@ for (layer, depth) in file.layers.flatten() {
 file.save("copy.clip")?; // 変更がなければ元とバイト一致
 ```
 
-API 文書は `cargo doc --open -p csp-format`か [docs.rs](https://docs.rs/csp-format)。例は
+API 文書は `cargo doc --open -p csp-format` か [docs.rs](https://docs.rs/csp-format)。例は
 [crates/csp-format/examples/](crates/csp-format/examples/)（レイヤーの一覧と書き出し、描画、作品の新規作成）と
 [crates/csp-assets/examples/](crates/csp-assets/examples/)（サブツールの一覧）。
 
