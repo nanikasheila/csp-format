@@ -65,6 +65,10 @@ from strangers should look at `file.canvas` before drawing.
 The database API uses `rusqlite` (0.41 to 0.44, re-exported as
 `csp_format::rusqlite`); only one crate in a program may link SQLite.
 
+If Cargo picks two versions ("expected `rusqlite::Connection`, found
+`csp_format::rusqlite::Connection`"), move the extra one to yours, for
+example `cargo update -p rusqlite@0.43.0 --precise 0.42.0`.
+
 ## License
 
 MIT (see `LICENSE`)

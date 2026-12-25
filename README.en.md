@@ -130,6 +130,10 @@ The database API gives `rusqlite` connections, and only one crate in a
 program may link SQLite. `csp-format` takes rusqlite 0.41 to 0.44 and
 re-exports the one in use as `csp_format::rusqlite`.
 
+If Cargo picks two versions ("expected `rusqlite::Connection`, found
+`csp_format::rusqlite::Connection`"), move the extra one to yours, for
+example `cargo update -p rusqlite@0.43.0 --precise 0.42.0`.
+
 ## Layout
 
 | Path | Contents |
