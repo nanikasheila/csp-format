@@ -143,6 +143,7 @@ impl Default for NewWork {
 
 /// The bytes of a new work: the .cmc and its page files (names relative to
 /// the .cmc's folder).
+#[derive(Debug, Clone)]
 pub struct WorkFiles {
     /// The .cmc file.
     pub cmc: Vec<u8>,

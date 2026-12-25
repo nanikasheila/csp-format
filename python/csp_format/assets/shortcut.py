@@ -9,9 +9,10 @@ rows with a ``SettingData`` BLOB, keys bits 1 Shift, 2 Ctrl, 4 Alt, 8 Space.
 from __future__ import annotations
 
 import struct
+from contextlib import closing
 from dataclasses import dataclass, field
 
-from ..errors import CspFormatError
+from ..errors import CspFormatError, reads
 from .subtool import _open, _rows
 
 ALT, SHIFT, CTRL = 1, 2, 4
@@ -39,27 +40,27 @@ class Shortcuts:
         return [s.label() for s in self.commands if s.command == command]
 
 
+@reads
 def parse(data: bytes) -> Shortcuts:
-    connection = _open(data)
-    connection.text_factory = lambda b: b.decode("utf-8", "replace")
-    tables = {r[0] for r in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
-    menu = next((t for t in ("shortcutmenu", "workspaceshortcutmenu") if t in tables), None)
-    if menu is None:
-        raise CspFormatError("no shortcutmenu table (not a .khc or .spws file)")
-    out = Shortcuts()
-    for row in _rows(connection, menu):
-        key = row.get("shortcut") or ""
-        if key in ("", "NULL"):
-            out.unassigned.append(row.get("menucommand") or "")
-        else:
-            out.commands.append(Shortcut(row.get("menucommandtype") or "", row.get("menucommand") or "", key,
-                                         row.get("modifier") or 0))
-    if "workspaceshortcuttool" in tables:
-        for row in _rows(connection, "workspaceshortcuttool"):
+    with closing(_open(data)) as connection:
+        connection.text_factory = lambda b: b.decode("utf-8", "replace")
+        tables = {r[0] for r in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        menu = next((t for t in ("shortcutmenu", "workspaceshortcutmenu") if t in tables), None)
+        if menu is None:
+            raise CspFormatError("no shortcutmenu table (not a .khc or .spws file)")
+        out = Shortcuts()
+        for row in _rows(connection, menu):
             key = row.get("shortcut") or ""
-            if key not in ("", "NULL"):
-                out.tools.append(((row.get("uuid") or b"").hex(), key))
-    connection.close()
+            if key in ("", "NULL"):
+                out.unassigned.append(row.get("menucommand") or "")
+            else:
+                out.commands.append(Shortcut(row.get("menucommandtype") or "", row.get("menucommand") or "", key,
+                                             row.get("modifier") or 0))
+        if "workspaceshortcuttool" in tables:
+            for row in _rows(connection, "workspaceshortcuttool"):
+                key = row.get("shortcut") or ""
+                if key not in ("", "NULL"):
+                    out.tools.append(((row.get("uuid") or b"").hex(), key))
     return out
 
 
@@ -78,6 +79,7 @@ class ModifierEntry:
         return "+".join(names + ([f"0x{rest:x}"] if rest else []))
 
 
+@reads
 def setting_data(data: bytes) -> list[ModifierEntry]:
     """One ``ModifyKeySetting.SettingData`` BLOB (big endian)."""
     try:
@@ -104,17 +106,17 @@ def setting_data(data: bytes) -> list[ModifierEntry]:
     return out
 
 
+@reads
 def modifier_keys(data: bytes) -> list[dict]:
     """The rules of a ``.tomd`` file: ops and entries (rows without data are left out)."""
-    connection = _open(data)
-    tables = {r[0] for r in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
-    if "ModifyKeySetting" not in tables:
-        raise CspFormatError("no ModifyKeySetting table (not a .tomd file)")
-    rules = []
-    for row in _rows(connection, "ModifyKeySetting"):
-        if row.get("SettingData") is None:
-            continue
-        rules.append({"ops": (row.get("InputOperation") or 0, row.get("OutputOperation") or 0,
-                              row.get("RangeOperation") or 0), "entries": setting_data(row["SettingData"])})
-    connection.close()
+    with closing(_open(data)) as connection:
+        tables = {r[0] for r in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        if "ModifyKeySetting" not in tables:
+            raise CspFormatError("no ModifyKeySetting table (not a .tomd file)")
+        rules = []
+        for row in _rows(connection, "ModifyKeySetting"):
+            if row.get("SettingData") is None:
+                continue
+            rules.append({"ops": (row.get("InputOperation") or 0, row.get("OutputOperation") or 0,
+                                  row.get("RangeOperation") or 0), "entries": setting_data(row["SettingData"])})
     return rules

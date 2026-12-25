@@ -83,7 +83,7 @@ for (layer, depth) in file.layers.flatten() {
 file.save("copy.clip")?; // byte-identical while nothing was changed
 ```
 
-API documentation: `cargo doc --open -p csp-format` (docs.rs once published).
+API documentation: `cargo doc --open -p csp-format` (or [docs.rs](https://docs.rs/csp-format)).
 Examples: [crates/csp-format/examples/](crates/csp-format/examples/) (listing and
 exporting layers, rendering, making a work) and
 [crates/csp-assets/examples/](crates/csp-assets/examples/) (listing sub tools).
@@ -111,6 +111,25 @@ hard link) is refused before anything is written. The library's
 `ClipFile::save` writes wherever it is told, so keeping inputs is the
 caller's job.
 
+## Files from strangers
+
+A broken or hostile file gives an error, not a crash, and CI feeds the
+readers files broken on purpose. Two things are left to the program:
+
+- Memory follows the canvas a file declares: drawing 10,000 x 14,000 pixels
+  takes gigabytes, and the limit is 2^30 pixels. Look at
+  `file.canvas` first, or draw smaller.
+- `Error::Io` is a file that could not be read; the other errors are about
+  its content. In Python these are `OSError` and `CspFormatError`.
+
+Report security problems as [SECURITY.md](SECURITY.md) says.
+
+## Using it next to another rusqlite
+
+The database API gives `rusqlite` connections, and only one crate in a
+program may link SQLite. `csp-format` takes rusqlite 0.41 to 0.44 and
+re-exports the one in use as `csp_format::rusqlite`.
+
 ## Layout
 
 | Path | Contents |
@@ -137,7 +156,7 @@ cargo test --all
 python -m unittest discover -s python/tests
 ```
 
-Releasing: [docs/releasing.md](docs/releasing.md).
+See [CONTRIBUTING.md](CONTRIBUTING.md). Releasing: [docs/releasing.md](docs/releasing.md).
 
 ## License
 

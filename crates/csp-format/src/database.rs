@@ -7,18 +7,59 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use rusqlite::types::Value;
+use rusqlite::types::{Value, ValueRef};
 use rusqlite::{Connection, OpenFlags, Params};
 
-use crate::error::Result;
+use crate::error::{Result, bail};
 
 pub use rusqlite::types::Value as SqlValue;
 
 /// Open a database image as an in-memory connection (changes stay in memory).
+///
+/// Fails when a table or column name is not UTF-8 (a broken file):
+/// rusqlite panics on reading such a name.
 pub fn open_bytes(image: &[u8]) -> Result<Connection> {
     let mut connection = Connection::open_in_memory_with_flags(OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     connection.deserialize_read_exact("main", image, image.len(), false)?;
+    check_schema_text(&connection)?;
     Ok(connection)
+}
+
+/// Every name and definition in the schema is UTF-8.
+fn check_schema_text(connection: &Connection) -> Result<()> {
+    let mut statement = connection.prepare("SELECT name, tbl_name, sql FROM sqlite_master")?;
+    let mut rows = statement.query([])?;
+    while let Some(row) = rows.next()? {
+        for column in 0..3 {
+            if let ValueRef::Text(text) | ValueRef::Blob(text) = row.get_ref(column)?
+                && std::str::from_utf8(text).is_err()
+            {
+                bail!("The database schema is not UTF-8: {:?}", String::from_utf8_lossy(text));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// How far a connection's changes have come, to tell later whether
+/// anything was changed: rows (counted by SQLite) and the schema (tables
+/// and columns added or dropped, which that count leaves out).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ChangeMark {
+    rows: u64,
+    schema: i64,
+}
+
+impl ChangeMark {
+    pub(crate) fn of(connection: &Connection) -> Result<Self> {
+        let schema = connection.query_row("PRAGMA schema_version", [], |row| row.get(0))?;
+        Ok(ChangeMark { rows: connection.total_changes(), schema })
+    }
+
+    /// Something changed since. A connection that cannot tell counts as changed.
+    pub(crate) fn passed(self, connection: &Connection) -> bool {
+        ChangeMark::of(connection).ok() != Some(self)
+    }
 }
 
 /// The database image of `connection` (what goes into CHNKSQLi).

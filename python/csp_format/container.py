@@ -10,7 +10,7 @@ from __future__ import annotations
 import struct
 from dataclasses import dataclass
 
-from .errors import CspFormatError
+from .errors import CspFormatError, reads
 
 MAGIC = b"CSFCHUNK"
 HEADER_SIZE = 24
@@ -31,6 +31,7 @@ class Chunk:
 class Container:
     """A parsed container. The bytes are kept; nothing is copied until asked."""
 
+    @reads
     def __init__(self, data: bytes):
         if len(data) < HEADER_SIZE or data[:8] != MAGIC:
             raise CspFormatError("not a CLIP STUDIO file (no CSFCHUNK header)")

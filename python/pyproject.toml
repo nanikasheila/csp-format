@@ -19,13 +19,18 @@ classifiers = [
     "Programming Language :: Python :: 3",
     "Topic :: File Formats",
     "Topic :: Multimedia :: Graphics",
+    "Typing :: Typed",
 ]
 dependencies = []
 
 [project.urls]
+Issues = "https://github.com/nanikasheila/csp-format/issues"
 Homepage = "https://github.com/nanikasheila/csp-format"
 Documentation = "https://github.com/nanikasheila/csp-format/blob/main/python/README.md"
 Changelog = "https://github.com/nanikasheila/csp-format/blob/main/CHANGELOG.md"
+
+[tool.setuptools.package-data]
+csp_format = ["py.typed"]
 
 [tool.setuptools.packages.find]
 include = ["csp_format", "csp_format.*"]

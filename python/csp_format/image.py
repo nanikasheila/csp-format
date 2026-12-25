@@ -5,9 +5,11 @@ import struct
 import zlib
 from dataclasses import dataclass
 
-from .errors import CspFormatError
+from .errors import CspFormatError, reads
 
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+#: The most pixels an image read from a file may have (as ``image::MAX_PIXELS`` in Rust).
+MAX_PIXELS = 1 << 30
 
 
 @dataclass
@@ -20,6 +22,8 @@ class Image:
 
     @classmethod
     def blank(cls, width: int, height: int) -> "Image":
+        if width * height > MAX_PIXELS:
+            raise CspFormatError(f"an image of {width}×{height} pixels is too large")
         return cls(width, height, bytearray(width * height * 4))
 
     def pixel(self, x: int, y: int) -> tuple[int, int, int, int]:
@@ -40,6 +44,7 @@ def _chunk(tag: bytes, body: bytes) -> bytes:
     return struct.pack(">I", len(body)) + tag + body + struct.pack(">I", zlib.crc32(tag + body) & 0xFFFFFFFF)
 
 
+@reads
 def decode_png(data: bytes) -> Image:
     """Decode an 8-bit, non-interlaced PNG (RGBA, RGB, gray or gray+alpha), as CSP writes its previews."""
     if data[:8] != PNG_SIGNATURE:
@@ -62,8 +67,13 @@ def decode_png(data: bytes) -> Image:
     channels = {0: 1, 2: 3, 4: 2, 6: 4}.get(color)
     if depth != 8 or channels is None or interlace:
         raise CspFormatError(f"unsupported PNG (depth {depth}, color type {color}, interlace {interlace})")
-    raw = zlib.decompress(b"".join(idat))
+    if width * height > MAX_PIXELS:
+        raise CspFormatError(f"an image of {width}×{height} pixels is too large")
     stride = width * channels
+    size = (stride + 1) * height
+    raw = zlib.decompressobj().decompress(b"".join(idat), size) if size else b""
+    if len(raw) != size:
+        raise CspFormatError(f"PNG has {len(raw)} bytes of pixels, expected {size}")
     rows: list[bytearray] = []
     previous = bytearray(stride)
     for y in range(height):

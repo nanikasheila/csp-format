@@ -7,7 +7,7 @@ from __future__ import annotations
 import struct
 import xml.etree.ElementTree as ElementTree
 
-from ..errors import CspFormatError
+from ..errors import CspFormatError, reads
 
 
 def _parse(xml: bytes) -> ElementTree.Element:
@@ -27,6 +27,7 @@ def _fileref(element, name: str):
     return ref.get("idref") if ref is not None else None
 
 
+@reads
 def catalog(xml: bytes) -> dict:
     """``catalog.xml`` as the JSON of ``cspf asset inspect``."""
     archive = _parse(xml)
@@ -77,6 +78,7 @@ def catalog(xml: bytes) -> dict:
     }
 
 
+@reads
 def info_list(xml: bytes) -> dict:
     """``info.xml`` / ``icedata/layerData.xml``."""
     root = _parse(xml)
@@ -92,6 +94,7 @@ def info_list(xml: bytes) -> dict:
     }
 
 
+@reads
 def install_map(data: bytes) -> list[tuple[str, str]]:
     """``InstallPathToCatalogId.dat``: (old material path, installed path)."""
     try:
@@ -117,6 +120,7 @@ def looks_like_cac(data: bytes) -> bool:
     return len(data) > 9 and data[1] == 0 and data[0] + 2 <= len(data) and data[2:].startswith(b"1.0.1.")
 
 
+@reads
 def cac_strings(data: bytes) -> list[str]:
     """Readable strings of a ``catalog*.cac`` cache (u16 LE length + UTF-8)."""
     out, at = [], 0

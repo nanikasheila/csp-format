@@ -207,6 +207,7 @@ class VectorTextTest(unittest.TestCase):
         array = b"".join(struct.pack("<I", len(part)) + part for part in (blob, b""))
         self.assertEqual(split_array(array), [blob, b""])
         connection = sqlite3.connect(":memory:")
+        self.addCleanup(connection.close)
         connection.row_factory = sqlite3.Row
         row = connection.execute("SELECT ? AS TextLayerString, ? AS TextLayerAttributes",
                                  ("台詞".encode(), blob)).fetchone()
@@ -265,6 +266,7 @@ class VersionTest(unittest.TestCase):
 
     def test_resaved_older_file_with_a_set_marker(self):
         db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
         db.executescript("""
             CREATE TABLE ParamScheme(_PW_ID INTEGER PRIMARY KEY AUTOINCREMENT, TableName TEXT, LabelName TEXT,
                                      DataType INTEGER, Flag INTEGER, OwnerType INTEGER, LockType INTEGER,
@@ -283,6 +285,7 @@ class VersionTest(unittest.TestCase):
 
     def test_rewritten_older_file_keeps_a_retired_label(self):
         db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
         db.executescript("""
             CREATE TABLE ParamScheme(_PW_ID INTEGER PRIMARY KEY AUTOINCREMENT, TableName TEXT, LabelName TEXT,
                                      Flag INTEGER, LockType INTEGER, LinkTable TEXT);

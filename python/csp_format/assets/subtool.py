@@ -8,14 +8,13 @@ in place. Binary columns decode to the same JSON as ``cspf asset settings``.
 """
 from __future__ import annotations
 
-import os
 import sqlite3
 import struct
-import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from ..errors import CspFormatError
+from .._sqlite import open_image, quote
+from ..errors import CspFormatError, reads
 from . import tar
 
 SQLITE = b"SQLite format 3\0"
@@ -31,6 +30,7 @@ def _signed(word: int) -> int:
     return word - (1 << 32) if word >= 1 << 31 else word
 
 
+@reads
 def records(data: bytes) -> tuple[int, list[bytes]]:
     """``u32 12, u32 count, u32 size``, records → (size, records)."""
     header, count, size = _word(data, 0), _word(data, 4), _word(data, 8)
@@ -49,6 +49,7 @@ def records_json(size: int, rows: list[bytes], as_points: bool = True):
     return {"recordSize": size, "hex": [r.hex() for r in rows]}
 
 
+@reads
 def effector(data: bytes) -> dict:
     """影響元設定: header (40/44/48 bytes) and up to three graphs."""
     header = _word(data, 0)
@@ -56,7 +57,7 @@ def effector(data: bytes) -> dict:
         raise CspFormatError(f"effector: header of {header} bytes")
     w = [_word(data, 4 * i) for i in range(header // 4)]
     at = header
-    graphs = []
+    graphs: list = []
     for size in (w[8], w[9], w[11] if header >= 48 else 0):
         if size == 0:
             graphs.append(None)
@@ -80,6 +81,7 @@ def effector(data: bytes) -> dict:
     }
 
 
+@reads
 def material_list(data: bytes) -> dict:
     """``*PatternImageArray`` / ``*TextureImage``: material references."""
     header, count = _word(data, 0), _word(data, 4)
@@ -128,6 +130,7 @@ def _material_ref(item: bytes) -> dict:
     return {"path": path, "kind": kind, "name": name, "flag": flag, "install_path": install}
 
 
+@reads
 def gradation(data: bytes) -> dict:
     """``GradationData``; see ``crates/csp-assets/src/gradient.rs``."""
     header, stop_size, count, word3 = (_word(data, 4 * i) for i in range(4))
@@ -168,6 +171,7 @@ def kind_of_column(column: str) -> str:
     return "unknown"
 
 
+@reads
 def blob_json(column: str, data: bytes):
     """A binary column as the JSON of ``cspf asset settings``."""
     kind = kind_of_column(column)
@@ -234,24 +238,11 @@ def _none(uuid) -> bool:
 def _open(data: bytes) -> sqlite3.Connection:
     if not data.startswith(SQLITE):
         raise CspFormatError("not a sub tool file (not SQLite)")
-    connection = sqlite3.connect(":memory:")
-    if hasattr(connection, "deserialize"):
-        connection.deserialize(data)
-        return connection
-    connection.close()
-    handle, name = tempfile.mkstemp(suffix=".sqlite")
-    with os.fdopen(handle, "wb") as out:
-        out.write(data)
-    disk = sqlite3.connect(name)
-    memory = sqlite3.connect(":memory:")
-    disk.backup(memory)
-    disk.close()
-    os.unlink(name)
-    return memory
+    return open_image(data)
 
 
 def _rows(connection: sqlite3.Connection, table: str) -> list[dict]:
-    cursor = connection.execute(f'SELECT * FROM "{table}" ORDER BY rowid')
+    cursor = connection.execute(f"SELECT * FROM {quote(table)} ORDER BY rowid")
     names = [d[0] for d in cursor.description]
     return [dict(zip(names, row)) for row in cursor.fetchall()]
 
@@ -259,8 +250,16 @@ def _rows(connection: sqlite3.Connection, table: str) -> list[dict]:
 class SubToolDb:
     """A sub tool file read into memory."""
 
+    @reads
     def __init__(self, data: bytes):
         self.connection = _open(data)
+        try:
+            self._load()
+        except BaseException:
+            self.connection.close()
+            raise
+
+    def _load(self) -> None:
         self.connection.text_factory = lambda b: b.decode("utf-8", "replace")
         tables = {r[0] for r in self.connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
         for table in ("Manager", "Node", "Variant"):
@@ -288,13 +287,25 @@ class SubToolDb:
     def open(cls, path) -> "SubToolDb":
         return cls(Path(path).read_bytes())
 
+    def close(self) -> None:
+        self.connection.close()
+
+    def __enter__(self) -> "SubToolDb":
+        return self
+
+    def __exit__(self, *_) -> None:
+        self.close()
+
+    @reads
     def tree(self) -> list[tuple[int, int, list[str]]]:
         """(node index, depth, names above) in display order; same walk as the Rust crate."""
         index = {n.uuid: i for i, n in enumerate(self.nodes)}
         root = self.manager.get("RootUuid")
         if _none(root) or root not in index:
             return [(i, 0, []) for i in range(len(self.nodes))]
-        out, seen, stack = [], set(), [(root, 0, [])]
+        out: list[tuple[int, int, list[str]]] = []
+        seen: set[int] = set()
+        stack: list[tuple[bytes, int, list[str]]] = [(root, 0, [])]
         while stack:
             uuid, depth, path = stack.pop()
             i = index.get(uuid)
@@ -313,9 +324,11 @@ class SubToolDb:
     def sub_tools(self) -> list[tuple[int, int, list[str]]]:
         return [e for e in self.tree() if self.nodes[e[0]].variant_id != 0]
 
+    @reads
     def settings(self, variant_id: int) -> dict | None:
         row = self.variants.get(variant_id)
         return None if row is None else row_json(row)
 
+    @reads
     def material_files(self, index: int) -> list[tar.Entry]:
         return tar.read(self.materials[index].get("FileData") or b"")

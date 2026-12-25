@@ -4,7 +4,7 @@ from __future__ import annotations
 import struct
 from dataclasses import dataclass, field
 
-from ..errors import CspFormatError
+from ..errors import CspFormatError, reads
 
 
 @dataclass
@@ -34,6 +34,7 @@ class ColorSet:
         }
 
 
+@reads
 def parse(data: bytes) -> ColorSet:
     if not data.startswith(b"SLCC"):
         raise CspFormatError("not a colour set (no SLCC signature)")
@@ -67,7 +68,7 @@ def parse(data: bytes) -> ColorSet:
                 if 10 + length <= n:
                     color_name = entry[10:10 + length].decode("utf-16-le", "replace")
                     end = 10 + length
-            colors.append(Color(tuple(entry[:4]), color_name, flag, entry[end:]))
+            colors.append(Color((entry[0], entry[1], entry[2], entry[3]), color_name, flag, entry[end:]))
     except (struct.error, UnicodeDecodeError) as error:
         raise CspFormatError(f"colour set: {error}") from error
     if at != len(data):

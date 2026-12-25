@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from ..errors import CspFormatError
+from ..errors import CspFormatError, reads
 
 
 @dataclass
@@ -20,6 +20,7 @@ def _octal(field: bytes) -> int:
         raise CspFormatError(f"tar: bad number {text!r}") from error
 
 
+@reads
 def read(data: bytes) -> list[Entry]:
     """Regular files in order."""
     entries, at = [], 0

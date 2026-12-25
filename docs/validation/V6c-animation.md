@@ -13,7 +13,7 @@ CSP の「アニメーション書き出し → 連番画像」との照合で�
 | キャンバス | 新規アニメーション 390×270 px（仕上がり 320×240、基本枠 300×200）、セルは 1〜3 の黒い四角 |
 | 書き出し | 連番画像、PNG、描画範囲「基準フレーム」（300×200）、2D カメラを適用あり・なし |
 | 比較 | `cspf frames FILE DIR --timeline 1 [--camera no]` の出力と、RGBA の差の最大（255 段階） |
-| ファイル | `C:\Users\SHEILA\cspcheck\cspformat\made\anim\`（下の表） |
+| ファイル | `%USERPROFILE%\cspcheck\cspformat\made\anim\`（下の表） |
 
 ## 作ったファイル
 

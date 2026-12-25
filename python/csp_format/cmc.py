@@ -12,13 +12,15 @@ The page order is the order of the linked list, not of the file names.
 from __future__ import annotations
 
 import os
+import re
 import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
 
 from .clip import ClipFile, _int, _real, _text, _truthy, _value, open_database
-from .errors import CspFormatError
+from .errors import CspFormatError, reads
 from .image import Image
+from .version import VersionInfo, read_version_info
 
 SQLITE_MAGIC = b"SQLite format 3\x00"
 NODE_ROOT = 0
@@ -38,11 +40,15 @@ class CanvasNode:
 
     @property
     def relative_path(self) -> Path | None:
-        """The page file relative to the .cmc folder (``page0001.clip``)."""
-        if not self.link_path:
+        """The page file relative to the .cmc folder (``page0001.clip``).
+
+        None without a link, or with one that leaves the folder (``..``): a
+        .cmc from someone else must not point a program at other files.
+        """
+        parts = [part for part in re.split(r"[:/\\]", self.link_path or "") if part not in ("", ".")]
+        if not parts or ".." in parts or any("\0" in part for part in parts):
             return None
-        parts = [part for part in self.link_path.split(":") if part not in ("", ".")]
-        return Path(*parts) if parts else None
+        return Path(*parts)
 
 
 @dataclass(frozen=True)
@@ -82,12 +88,20 @@ class CmcProject:
 class CmcFile:
     """An opened .cmc (read only)."""
 
+    @reads
     def __init__(self, data: bytes, path: Path | None = None):
         if not data.startswith(SQLITE_MAGIC):
             raise CspFormatError("not a .cmc (SQLite) file")
         self.path = path
         self._data = data
         self.database = open_database(data)
+        try:
+            self._load()
+        except BaseException:
+            self.database.close()
+            raise
+
+    def _load(self) -> None:
         row = self.database.execute("SELECT * FROM Project LIMIT 1").fetchone()
         if row is None:
             raise CspFormatError(".cmc has no Project row")
@@ -122,9 +136,9 @@ class CmcFile:
         path = Path(path)
         return cls(path.read_bytes(), path)
 
-    def version_info(self):
+    @reads
+    def version_info(self) -> VersionInfo:
         """Which CSP generation saved the work file (:mod:`csp_format.version`)."""
-        from .version import read_version_info
         return read_version_info(self.database, self._data)
 
     def close(self) -> None:
@@ -136,6 +150,7 @@ class CmcFile:
     def __exit__(self, *_) -> None:
         self.close()
 
+    @reads
     def pages(self) -> list[CanvasNode]:
         """The page nodes in page order."""
         root = self.nodes.get(self.project.root_node)
@@ -172,9 +187,17 @@ class CmcFile:
         return self.path.parent
 
     def page_file_paths(self, folder: str | os.PathLike | None = None) -> list[Path]:
-        """Each page's .clip path (by default relative to the .cmc's folder)."""
-        base = self._folder(folder)
-        return [base / node.relative_path for node in self.pages() if node.relative_path is not None]
+        """Each page's .clip path (by default relative to the .cmc's folder).
+
+        Pages without a link are left out; a link that leaves the folder is an error.
+        """
+        base, paths = self._folder(folder), []
+        for node in self.pages():
+            if node.relative_path is not None:
+                paths.append(base / node.relative_path)
+            elif node.link_path:
+                raise CspFormatError(f"page node {node.main_id}: the link {node.link_path!r} is not inside the folder")
+        return paths
 
     def page_thumbnail(self, node: CanvasNode, folder: str | os.PathLike | None = None) -> Image | None:
         """The thumbnail CSP shows in the page list: the page file's preview

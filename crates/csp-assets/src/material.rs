@@ -351,6 +351,7 @@ pub trait FileSource {
 }
 
 /// Files of a folder on disk.
+#[derive(Debug, Clone)]
 pub struct DirSource(pub PathBuf);
 
 impl FileSource for DirSource {
@@ -383,6 +384,7 @@ impl FileSource for DirSource {
 }
 
 /// Files of a tar (a `.sut`'s `MaterialFile.FileData`).
+#[derive(Debug, Clone)]
 pub struct TarSource(pub Vec<crate::tar::Entry>);
 
 impl FileSource for TarSource {

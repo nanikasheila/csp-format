@@ -658,6 +658,9 @@ pub fn crc32(data: &[u8]) -> u32 {
     crc.sum()
 }
 
+/// The most a document may unpack to (those CSP writes are some kilobytes).
+const MAX_DOCUMENT: u64 = 256 << 20;
+
 /// Decode an external chunk payload holding a zlib-compressed document:
 /// u64 big endian (bytes that follow), u32 little endian (zlib stream
 /// length), the stream.
@@ -669,7 +672,11 @@ pub fn unpack(payload: &[u8]) -> Result<Vec<u8>> {
         bail!("cmt chunk lengths {rest}/{length} do not match its size {}", payload.len());
     }
     let mut out = Vec::new();
-    std::io::Read::read_to_end(&mut flate2::read::ZlibDecoder::new(&payload[12..]), &mut out)?;
+    let limited = std::io::Read::take(flate2::read::ZlibDecoder::new(&payload[12..]), MAX_DOCUMENT + 1);
+    std::io::Read::read_to_end(&mut { limited }, &mut out)?;
+    if out.len() as u64 > MAX_DOCUMENT {
+        bail!("cmt document of more than {MAX_DOCUMENT} bytes");
+    }
     Ok(out)
 }
 

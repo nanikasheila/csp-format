@@ -26,9 +26,9 @@ use crate::animation::{Affine, Animation, FrameState, LAYER_TYPE_LIGHT_TABLE};
 use crate::clip::ClipFile;
 use crate::correction::Correction;
 use crate::effect::{Border, LayerEffects, draw_border};
-use crate::error::Result;
+use crate::error::{Result, bail};
 use crate::gradient::Gradient;
-use crate::image::{GrayImage, RgbaImage, luma};
+use crate::image::{GrayImage, MAX_PIXELS, RgbaImage, luma, pixel_buffer};
 use crate::material::Placement;
 use crate::model::{Layer, LayerKind, LayerNode};
 use crate::offscreen::Offscreen;
@@ -307,8 +307,8 @@ struct Buffer {
 }
 
 impl Buffer {
-    fn new(width: usize, height: usize) -> Self {
-        Buffer { width, height, data: vec![[0.0; 4]; width * height] }
+    fn new(width: usize, height: usize) -> Result<Self> {
+        Ok(Buffer { width, height, data: pixel_buffer(width, height, 1)? })
     }
 
     fn to_image(&self) -> RgbaImage {
@@ -445,6 +445,11 @@ struct Renderer<'a> {
 }
 
 /// Render the canvas. The image has the canvas size × `options.scale`.
+///
+/// Drawing needs 16 bytes per output pixel for each level of nested
+/// folders. For files from others, look at `file.canvas` first or give a
+/// smaller scale; a canvas over [`MAX_PIXELS`] is an error.
+///
 /// An animated file is drawn at its current frame (see the module notes).
 pub fn render(file: &ClipFile, options: RenderOptions) -> Result<(RgbaImage, RenderReport)> {
     let mut state = match Animation::read(file) {
@@ -463,6 +468,10 @@ pub fn render(file: &ClipFile, options: RenderOptions) -> Result<(RgbaImage, Ren
 /// image-sequence export shows.
 pub fn render_frame(file: &ClipFile, frame: &FrameState, options: RenderOptions) -> Result<(RgbaImage, RenderReport)> {
     let scale = options.scale.clamp(1e-3, 1.0);
+    let canvas = &file.canvas;
+    if canvas.width_px as u64 * canvas.height_px as u64 > MAX_PIXELS {
+        bail!("A canvas of {}×{} pixels is too large to draw", canvas.width_px, canvas.height_px);
+    }
     let (width, height) = match options.size {
         Some((width, height)) => (width.max(1) as usize, height.max(1) as usize),
         None => (
@@ -471,7 +480,7 @@ pub fn render_frame(file: &ClipFile, frame: &FrameState, options: RenderOptions)
         ),
     };
     let mut renderer = Renderer { file, scale, width, height, report: RenderReport::default(), frame, camera: None };
-    let mut canvas = Buffer::new(width, height);
+    let mut canvas = Buffer::new(width, height)?;
     renderer.children(&file.layers.root, &mut canvas)?;
     let mut report = renderer.report;
     report.width = width as u32;
@@ -627,10 +636,10 @@ impl Renderer<'_> {
                 let mode = if mode == BlendMode::PassThrough { BlendMode::Normal } else { mode };
                 let mut masks = false;
                 node.walk(0, &mut |n, _| masks |= n.layer.mask_enabled && n.layer.has_mask());
-                let mut buffer = Buffer::new(self.width, self.height);
+                let mut buffer = Buffer::new(self.width, self.height)?;
                 if masks {
                     self.children(node, &mut buffer)?;
-                    buffer = self.warp_buffer(&buffer, &camera);
+                    buffer = self.warp_buffer(&buffer, &camera)?;
                 } else {
                     self.camera = Some(camera);
                     let result = self.children(node, &mut buffer);
@@ -646,7 +655,7 @@ impl Renderer<'_> {
                 self.children(node, &mut buffer)?;
                 return Ok(Some(Content { buffer, mode: None, masked: false }));
             }
-            let mut buffer = Buffer::new(self.width, self.height);
+            let mut buffer = Buffer::new(self.width, self.height)?;
             self.children(node, &mut buffer)?;
             return Ok(Some(Content { buffer, mode: Some(mode), masked: false }));
         }
@@ -656,7 +665,7 @@ impl Renderer<'_> {
             let color =
                 layer.color("DrawColorMain").filter(|_| layer.row.truthy("DrawColorEnable")).unwrap_or([255; 3]);
             let pixel = [color[0] as f32 / 255.0, color[1] as f32 / 255.0, color[2] as f32 / 255.0, 1.0];
-            let mut buffer = Buffer::new(self.width, self.height);
+            let mut buffer = Buffer::new(self.width, self.height)?;
             buffer.data.fill(pixel);
             return Ok(Some(Content { buffer, mode: Some(mode), masked: false }));
         }
@@ -708,7 +717,7 @@ impl Renderer<'_> {
             }
             let image = gradient.draw(self.width as u32, self.height as u32, self.scale);
             return Ok(Some(Content {
-                buffer: self.place(image, (0, 0), self.scale),
+                buffer: self.place(image, (0, 0), self.scale)?,
                 mode: Some(mode),
                 masked: false,
             }));
@@ -726,7 +735,7 @@ impl Renderer<'_> {
             self.camera = None;
             let content = self.content(node, backdrop);
             self.camera = Some(camera);
-            return Ok(content?.map(|c| Content { buffer: self.warp_buffer(&c.buffer, &camera), ..c }));
+            return content?.map(|c| Ok(Content { buffer: self.warp_buffer(&c.buffer, &camera)?, ..c })).transpose();
         }
         if let Some(transform) = self.frame.transforms.get(&layer.main_id)
             && let Some(buffer) = self.keyframed(layer, &transform.map, None)?
@@ -766,7 +775,7 @@ impl Renderer<'_> {
             && let Some((image, origin)) = self.material_at_canvas_size(layer)?
         {
             self.report.material_layers += 1;
-            return Ok(Some(Content { buffer: self.place(image, origin, 1.0), mode: Some(mode), masked: false }));
+            return Ok(Some(Content { buffer: self.place(image, origin, 1.0)?, mode: Some(mode), masked: false }));
         }
         // Vector layers likewise: CSP draws the lines at canvas size, so
         // drawing them at the preview's size makes thin lines too faint
@@ -777,7 +786,7 @@ impl Renderer<'_> {
             && let Some((image, origin)) = draw_layer_at_canvas_size(self.file, layer)?
         {
             self.report.vector_layers += 1;
-            return Ok(Some(Content { buffer: self.place(image, origin, 1.0), mode: Some(mode), masked: false }));
+            return Ok(Some(Content { buffer: self.place(image, origin, 1.0)?, mode: Some(mode), masked: false }));
         }
         let drawn = if layer.kind == LayerKind::ImageMaterial {
             self.material(layer, full)?.inspect(|_| self.report.material_layers += 1)
@@ -792,7 +801,7 @@ impl Renderer<'_> {
             let (buffer, masked) = if full {
                 self.with_effects(layer, image, (0, 0), &effects)?
             } else {
-                (self.place(image, (0, 0), self.scale), false)
+                (self.place(image, (0, 0), self.scale)?, false)
             };
             return Ok(Some(Content { buffer, mode: Some(mode), masked }));
         }
@@ -815,7 +824,7 @@ impl Renderer<'_> {
         let balloons: Vec<_> = objects.iter().filter(|object| !object.is_balloon_tail()).collect();
         if !objects.is_empty() && !full && self.scale < 1.0 {
             if let Some((image, origin)) = draw_balloons_at_canvas_size(self.file, layer)? {
-                result = Some(TextImage::Placed(self.place(image, origin, 1.0)));
+                result = Some(TextImage::Placed(self.place(image, origin, 1.0)?));
             }
         } else if !objects.is_empty() {
             let (w, h, scale) = if full {
@@ -827,7 +836,7 @@ impl Renderer<'_> {
                 result = Some(if full {
                     TextImage::Full(image)
                 } else {
-                    TextImage::Placed(self.place(image, (0, 0), self.scale))
+                    TextImage::Placed(self.place(image, (0, 0), self.scale)?)
                 });
             }
         }
@@ -860,14 +869,14 @@ impl Renderer<'_> {
             let image = offscreen.to_rgba()?;
             match &mut result {
                 None if full => {
-                    let mut canvas = RgbaImage::new(self.file.canvas.width_px, self.file.canvas.height_px);
+                    let mut canvas = RgbaImage::try_new(self.file.canvas.width_px, self.file.canvas.height_px)?;
                     canvas.draw_over(&image, origin.0, origin.1);
                     result = Some(TextImage::Full(canvas));
                 }
-                None => result = Some(TextImage::Placed(self.place(image, origin, 1.0))),
+                None => result = Some(TextImage::Placed(self.place(image, origin, 1.0)?)),
                 Some(TextImage::Full(canvas)) => canvas.draw_over(&image, origin.0, origin.1),
                 Some(TextImage::Placed(buffer)) => {
-                    buffer.composite(&self.place(image, origin, 1.0), BlendMode::Normal, |_| 1.0)
+                    buffer.composite(&self.place(image, origin, 1.0)?, BlendMode::Normal, |_| 1.0)
                 }
             }
         }
@@ -882,12 +891,12 @@ impl Renderer<'_> {
             return Ok(None);
         }
         if self.scale < 1.0 {
-            return Ok(
-                draw_layer_at_canvas_size(self.file, layer)?.map(|(image, origin)| self.place(image, origin, 1.0))
-            );
+            return draw_layer_at_canvas_size(self.file, layer)?
+                .map(|(image, origin)| self.place(image, origin, 1.0))
+                .transpose();
         }
         let image = draw_layer(self.file, layer, self.width as u32, self.height as u32, self.scale)?;
-        Ok(image.map(|image| self.place(image, (0, 0), self.scale)))
+        image.map(|image| self.place(image, (0, 0), self.scale)).transpose()
     }
 
     /// An image material drawn from its original image and placement, at
@@ -977,7 +986,7 @@ impl Renderer<'_> {
         if offscreen.data.is_none() {
             return Ok(None);
         }
-        let Some(mut inverse) = map.inverse() else { return Ok(Some(Buffer::new(self.width, self.height))) };
+        let Some(mut inverse) = map.inverse() else { return Ok(Some(Buffer::new(self.width, self.height)?)) };
         if let Some(camera) = camera {
             inverse = inverse.then_after(camera);
         }
@@ -989,7 +998,7 @@ impl Renderer<'_> {
             let a = p[3] as f32 / 255.0;
             [p[0] as f32 / 255.0 * a, p[1] as f32 / 255.0 * a, p[2] as f32 / 255.0 * a, a]
         };
-        let mut buffer = Buffer::new(self.width, self.height);
+        let mut buffer = Buffer::new(self.width, self.height)?;
         for y in 0..self.height {
             for x in 0..self.width {
                 let canvas = ((x as f64 + 0.5) / self.scale, (y as f64 + 0.5) / self.scale);
@@ -1003,9 +1012,9 @@ impl Renderer<'_> {
 
     /// `buffer` seen through a camera: each output position shows the
     /// buffer at `map(position)` (canvas coordinates), sampled bilinearly.
-    fn warp_buffer(&self, buffer: &Buffer, map: &Affine) -> Buffer {
+    fn warp_buffer(&self, buffer: &Buffer, map: &Affine) -> Result<Buffer> {
         let fetch = |x: usize, y: usize| buffer.data[y * buffer.width + x];
-        let mut out = Buffer::new(self.width, self.height);
+        let mut out = Buffer::new(self.width, self.height)?;
         for y in 0..self.height {
             for x in 0..self.width {
                 let canvas = ((x as f64 + 0.5) / self.scale, (y as f64 + 0.5) / self.scale);
@@ -1014,12 +1023,12 @@ impl Renderer<'_> {
                     bilinear(buffer.width, buffer.height, &fetch, sx * self.scale - 0.5, sy * self.scale - 0.5);
             }
         }
-        out
+        Ok(out)
     }
 
     /// Place an image read at `level_scale` with its top-left at canvas
     /// `origin` into an output-sized buffer.
-    fn place(&self, image: RgbaImage, origin: (i64, i64), level_scale: f64) -> Buffer {
+    fn place(&self, image: RgbaImage, origin: (i64, i64), level_scale: f64) -> Result<Buffer> {
         let factor = self.scale / level_scale;
         let halvings = exact_halvings(factor);
         // Output sizes are rounded down from the canvas size, so the scale
@@ -1040,11 +1049,11 @@ impl Renderer<'_> {
         } else {
             let w = ((image.width as f64 * factor).round() as u32).max(1);
             let h = ((image.height as f64 * factor).round() as u32).max(1);
-            image.resize_area(w, h)
+            image.try_resize_area(w, h)?
         };
         let ox = (origin.0 as f64 * self.scale).round() as i64;
         let oy = (origin.1 as f64 * self.scale).round() as i64;
-        let mut buffer = Buffer::new(self.width, self.height);
+        let mut buffer = Buffer::new(self.width, self.height)?;
         for y in 0..image.height as i64 {
             let ty = oy + y;
             if ty < 0 || ty >= self.height as i64 {
@@ -1061,7 +1070,7 @@ impl Renderer<'_> {
                     [p[0] as f32 / 255.0 * a, p[1] as f32 / 255.0 * a, p[2] as f32 / 255.0 * a, a];
             }
         }
-        buffer
+        Ok(buffer)
     }
 
     /// The layer's stored pixels placed in an output buffer, and whether
@@ -1091,7 +1100,7 @@ impl Renderer<'_> {
         if let Some(colors) = layer_colors(layer) {
             recolor(&mut image, colors);
         }
-        Ok(Some((self.place(image, layer.pixel_origin(), level_scale), false)))
+        Ok(Some((self.place(image, layer.pixel_origin(), level_scale)?, false)))
     }
 
     /// Draw the effects of a full-size layer image whose top-left is at
@@ -1113,12 +1122,12 @@ impl Renderer<'_> {
             recolor(&mut image, colors);
         }
         let Some((border, apply_opacity)) = &effects.border else {
-            return Ok((self.place(image, origin, 1.0), false));
+            return Ok((self.place(image, origin, 1.0)?, false));
         };
         let masked = layer.mask_enabled && self.fold_mask(layer, &mut image, origin)?;
         let (bordered, margin) = draw_border(&image, border, *apply_opacity);
         let origin = (origin.0 - margin as i64, origin.1 - margin as i64);
-        Ok((self.place(bordered, origin, 1.0), masked))
+        Ok((self.place(bordered, origin, 1.0)?, masked))
     }
 
     /// Multiply the alpha of a full-size image at canvas `origin` by the
@@ -1198,7 +1207,7 @@ impl Renderer<'_> {
             (gray_to_rgba(&offscreen.to_alpha()?), level_scale)
         };
         // Inside the placed image alpha is 1 (fractional on resampled edges).
-        let placed = self.place(image, layer.mask_origin(), level_scale);
+        let placed = self.place(image, layer.mask_origin(), level_scale)?;
         Ok(Some(placed.data.iter().map(|p| p[0] + outside * (1.0 - p[3])).collect()))
     }
 }
@@ -1370,13 +1379,13 @@ mod tests {
 
     #[test]
     fn normal_over_opaque_backdrop() {
-        let mut backdrop = Buffer::new(1, 1);
+        let mut backdrop = Buffer::new(1, 1).unwrap();
         backdrop.data[0] = [1.0, 1.0, 1.0, 1.0];
-        let mut source = Buffer::new(1, 1);
+        let mut source = Buffer::new(1, 1).unwrap();
         source.data[0] = [0.0, 0.0, 0.5, 0.5];
         backdrop.composite(&source, BlendMode::Normal, |_| 1.0);
         assert_eq!(backdrop.data[0], [0.5, 0.5, 1.0, 1.0]);
-        let mut backdrop = Buffer::new(1, 1);
+        let mut backdrop = Buffer::new(1, 1).unwrap();
         backdrop.data[0] = [0.5, 0.5, 0.5, 1.0];
         source.data[0] = [0.5, 0.5, 0.5, 1.0];
         backdrop.composite(&source, BlendMode::Multiply, |_| 1.0);

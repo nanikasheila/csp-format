@@ -225,7 +225,10 @@ pub fn allocate_main_id(connection: &Connection, table: &str) -> Result<i64> {
     } else {
         0
     };
-    let next = recorded.max(used) + 1;
+    let next = recorded
+        .max(used)
+        .checked_add(1)
+        .ok_or_else(|| crate::Error::format(format!("{table} has no MainId left (the largest is in use)")))?;
     let updated = connection.execute("UPDATE ElemScheme SET MaxIndex = ?1 WHERE TableName = ?2", (next, table))?;
     if updated == 0 && database::table_exists(connection, "ElemScheme")? {
         connection

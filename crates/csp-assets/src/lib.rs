@@ -33,7 +33,7 @@
 //! Which module reads a file is told by [`kind::detect`].
 
 #![deny(unsafe_code)]
-#![warn(missing_docs)]
+#![warn(missing_docs, missing_debug_implementations)]
 
 pub mod action;
 pub mod c2f;

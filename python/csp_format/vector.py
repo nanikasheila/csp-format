@@ -23,7 +23,7 @@ from __future__ import annotations
 import struct
 from dataclasses import dataclass
 
-from .errors import CspFormatError
+from .errors import CspFormatError, reads
 
 FLAG_CLOSED = 0x1000
 
@@ -46,6 +46,7 @@ class Point:
         return cls(x, y, bbox, flags, struct.unpack(f">{count}f", raw[36:36 + 4 * count]))
 
     @property
+    @reads
     def pressure(self) -> float:
         """Value 0 (筆圧, 0–1)."""
         return self.values[0]
@@ -63,27 +64,33 @@ class VectorObject:
         return struct.unpack(">I", self.header[offset:offset + 4])[0]
 
     @property
+    @reads
     def flags(self) -> int:
         return self._u32(20)
 
     @property
+    @reads
     def is_closed(self) -> bool:
         return bool(self.flags & FLAG_CLOSED)
 
     @property
+    @reads
     def bbox(self) -> tuple[int, int, int, int]:
         return struct.unpack(">4i", self.header[24:40])
 
     @property
+    @reads
     def main_color(self) -> tuple[int, int, int]:
         """8-bit RGB (each channel is stored as 32 bits whose top byte is the 8-bit value)."""
         return tuple(self._u32(40 + 4 * i) >> 24 for i in range(3))  # type: ignore[return-value]
 
     @property
+    @reads
     def sub_color(self) -> tuple[int, int, int]:
         return tuple(self._u32(52 + 4 * i) >> 24 for i in range(3))  # type: ignore[return-value]
 
     @property
+    @reads
     def opacity(self) -> float:
         return struct.unpack(">d", self.header[64:72])[0]
 
@@ -91,26 +98,31 @@ class VectorObject:
         return len(self.header) - 12 if len(self.header) in (88, 92, 96) else None
 
     @property
+    @reads
     def brush_size(self) -> float | None:
         """Brush size in pixels (None for header layouts without one)."""
         offset = self._brush_size_offset()
         return None if offset is None else struct.unpack(">d", self.header[offset:offset + 8])[0]
 
     @property
+    @reads
     def brush_styles(self) -> list[int]:
         """``BrushStyle.MainId``s the header refers to."""
         end = min(self._brush_size_offset() or 76, len(self.header))
         return [self._u32(offset) for offset in range(72, end, 4)]
 
     @property
+    @reads
     def points(self) -> list[Point]:
         return [Point.parse(raw) for raw in self.raw_points]
 
     @property
+    @reads
     def coordinates(self) -> list[tuple[float, float]]:
         return [struct.unpack(">dd", raw[:16]) for raw in self.raw_points]  # type: ignore[misc]
 
 
+@reads
 def parse_vector_data(payload: bytes) -> list[VectorObject]:
     """All objects of one ``VectorData`` payload."""
     if len(payload) < 8:

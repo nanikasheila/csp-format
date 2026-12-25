@@ -187,6 +187,7 @@ impl Correction {
 
 /// A [`Correction`] ready to apply: per-channel tables where the
 /// correction is one, otherwise the per-pixel rule.
+#[derive(Debug)]
 pub struct Filter<'a> {
     correction: &'a Correction,
     tables: Option<[[f32; 256]; 3]>,

@@ -60,4 +60,7 @@ with read_cmc("work.cmc") as work:
 画像は `Image(width, height, rgba)`（RGBA、非乗算）。Pillow へは
 `PIL.Image.frombytes("RGBA", (image.width, image.height), bytes(image.rgba))`。
 
+壊れたファイルは `CspFormatError`、読めないパスは `OSError`。型情報（`py.typed`）付き。
+A broken file raises `CspFormatError`, a path that cannot be read `OSError`. Typed (`py.typed`).
+
 テスト: リポジトリでは `python -m unittest discover -s python/tests`、sdist を展開した場所では `python -m unittest discover -s tests`。

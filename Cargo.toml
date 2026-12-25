@@ -14,3 +14,9 @@ authors = ["nanikasheila"]
 [workspace.dependencies]
 csp-format = { path = "crates/csp-format", version = "0.2.0" }
 csp-assets = { path = "crates/csp-assets", version = "0.2.0" }
+
+# For csp-lab's broken_files: fast, with the checks a release build leaves out.
+[profile.checked]
+inherits = "release"
+debug-assertions = true
+overflow-checks = true

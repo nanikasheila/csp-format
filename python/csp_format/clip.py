@@ -11,17 +11,18 @@ from __future__ import annotations
 
 import os
 import sqlite3
-import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterator
 
 from . import offscreen
+from ._sqlite import open_image, quote
 from .container import Container
-from .errors import CspFormatError
+from .errors import CspFormatError, reads
 from .image import Image, decode_png
 from .text import TextBlock, read_blocks
 from .vector import VectorObject, parse_vector_data
+from .version import VersionInfo, read_version_info
 
 OPACITY_FULL = 256
 MAX_DEPTH = 256
@@ -45,19 +46,8 @@ def to_pixels(value: float, unit: str, resolution: float) -> int:
 
 
 def open_database(image: bytes) -> sqlite3.Connection:
-    """Open an SQLite database image in memory (a temporary file before Python 3.11)."""
-    if hasattr(sqlite3.Connection, "deserialize"):
-        connection = sqlite3.connect(":memory:")
-        connection.deserialize(image)
-    else:  # pragma: no cover - Python < 3.11
-        handle, name = tempfile.mkstemp(suffix=".sqlite")
-        with os.fdopen(handle, "wb") as file:
-            file.write(image)
-        source = sqlite3.connect(name)
-        connection = sqlite3.connect(":memory:")
-        source.backup(connection)
-        source.close()
-        os.unlink(name)
+    """Open an SQLite database image in memory; rows can be read by column name."""
+    connection = open_image(image)
     connection.row_factory = sqlite3.Row
     return connection
 
@@ -271,10 +261,18 @@ def _layer(row: sqlite3.Row, kind: str, children: tuple[Layer, ...]) -> Layer:
 class ClipFile:
     """An opened .clip file. Nothing is written back; ``database`` is an in-memory copy."""
 
+    @reads
     def __init__(self, data: bytes, path: Path | None = None):
         self.path = path
         self.container = Container(data)
         self.database = open_database(self.container.sqlite())
+        try:
+            self._load()
+        except BaseException:
+            self.database.close()
+            raise
+
+    def _load(self) -> None:
         canvas = self.database.execute("SELECT * FROM Canvas LIMIT 1").fetchone()
         if canvas is None:
             raise CspFormatError("no Canvas row")
@@ -294,9 +292,9 @@ class ClipFile:
     def close(self) -> None:
         self.database.close()
 
-    def version_info(self):
+    @reads
+    def version_info(self) -> VersionInfo:
         """Which CSP generation saved the file (:mod:`csp_format.version`)."""
-        from .version import read_version_info
         return read_version_info(self.database, self.container.sqlite())
 
     def __enter__(self) -> "ClipFile":
@@ -311,10 +309,11 @@ class ClipFile:
         return self.database.execute(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)).fetchone() is not None
 
+    @reads
     def row(self, table: str, main_id: int) -> sqlite3.Row | None:
         if not self.has_table(table):
             return None
-        return self.database.execute(f'SELECT * FROM "{table}" WHERE MainId = ?', (main_id,)).fetchone()
+        return self.database.execute(f"SELECT * FROM {quote(table)} WHERE MainId = ?", (main_id,)).fetchone()
 
     def layer_row(self, layer: Layer | int) -> sqlite3.Row:
         main_id = layer if isinstance(layer, int) else layer.main_id
@@ -364,6 +363,7 @@ class ClipFile:
 
     # -- pixels -----------------------------------------------------------
 
+    @reads
     def offscreen(self, main_id: int) -> tuple[bytes, bytes | None] | None:
         """``(Attribute, block data payload or None)`` of an ``Offscreen`` row."""
         row = self.row("Offscreen", main_id)
@@ -375,12 +375,14 @@ class ClipFile:
         block_data = _text(_value(row, "BlockData"))
         return attribute, self.container.external(block_data) if block_data else None
 
+    @reads
     def mipmap_levels(self, mipmap_id: int) -> list[tuple[float, int]]:
         """``(ThisScale in percent, Offscreen id)`` of each level of a mipmap, full size first."""
         row = self.row("Mipmap", mipmap_id)
         if row is None:
             return []
-        levels, next_id = [], _int(row, "BaseMipmapInfo")
+        levels: list[tuple[float, int]] = []
+        next_id = _int(row, "BaseMipmapInfo")
         while next_id:
             if len(levels) > 64:
                 raise CspFormatError(f"Mipmap {mipmap_id} has a looping level list")
@@ -395,6 +397,7 @@ class ClipFile:
         levels = self.mipmap_levels(mipmap_id) if mipmap_id else []
         return self.offscreen(levels[0][1]) if levels else None
 
+    @reads
     def layer_pixels(self, layer: Layer) -> tuple[Image, tuple[int, int]] | None:
         """The stored pixels of a layer and the canvas position of their top-left.
 
@@ -405,6 +408,7 @@ class ClipFile:
         image = offscreen.decode(*base) if base else None
         return (image, layer.pixel_origin) if image is not None else None
 
+    @reads
     def layer_pixels_in_box(self, layer: Layer, box: tuple[int, int, int, int]) -> Image:
         """The layer's pixels inside a canvas box ``(x0, y0, x1, y1)``, transparent where none are stored."""
         x0, y0, x1, y1 = box
@@ -413,6 +417,7 @@ class ClipFile:
         image = offscreen.decode(*base, box=(x0 - ox, y0 - oy, x1 - ox, y1 - oy)) if base else None
         return image if image is not None else Image.blank(max(x1 - x0, 0), max(y1 - y0, 0))
 
+    @reads
     def stored_pixel_boxes(self, layer: Layer) -> list[tuple[int, int, int, int]]:
         """Canvas boxes of the 256-pixel blocks that store data (cheap: nothing is decompressed)."""
         base = self._base(layer.render_mipmap)
@@ -421,12 +426,14 @@ class ClipFile:
         ox, oy = layer.pixel_origin
         return [(x0 + ox, y0 + oy, x1 + ox, y1 + oy) for x0, y0, x1, y1 in offscreen.stored_blocks(*base)]
 
+    @reads
     def layer_mask(self, layer: Layer) -> tuple[Image, tuple[int, int]] | None:
         """The layer mask as opaque gray (0 = hidden, 255 = shown) and its canvas position."""
         base = self._base(layer.mask_mipmap)
         image = offscreen.decode(*base, mask=True) if base else None
         return (image, layer.mask_origin) if image is not None else None
 
+    @reads
     def layer_thumbnail(self, layer: Layer) -> Image | None:
         """The layer palette thumbnail (``LayerRenderThumbnail`` → ``LayerThumbnail.ThumbnailOffscreen``)."""
         thumbnail_id = _int(self.layer_row(layer), "LayerRenderThumbnail")
@@ -436,6 +443,7 @@ class ClipFile:
         found = self.offscreen(_int(row, "ThumbnailOffscreen"))
         return offscreen.decode(*found) if found else None
 
+    @reads
     def preview_png(self) -> bytes | None:
         """The preview PNG CSP saved with the file (``CanvasPreview.ImageData``)."""
         if not self.has_table("CanvasPreview"):
@@ -443,12 +451,14 @@ class ClipFile:
         row = self.database.execute("SELECT ImageData FROM CanvasPreview LIMIT 1").fetchone()
         return bytes(row[0]) if row is not None and row[0] else None
 
+    @reads
     def preview(self) -> Image | None:
         data = self.preview_png()
         return decode_png(data) if data else None
 
     # -- vector and text --------------------------------------------------
 
+    @reads
     def vector_payloads(self, layer: Layer) -> list[bytes]:
         """The raw ``VectorData`` payloads of a layer (vector strokes, or a text layer's balloons)."""
         if not self.has_table("VectorObjectList"):
@@ -462,10 +472,12 @@ class ClipFile:
                 payloads.append(payload)
         return payloads
 
+    @reads
     def vector_objects(self, layer: Layer) -> list[VectorObject]:
         """The strokes and shapes of a layer (layer pixels: add ``layer.offset`` for the canvas)."""
         return [item for payload in self.vector_payloads(layer) for item in parse_vector_data(payload)]
 
+    @reads
     def text_blocks(self, layer: Layer) -> list[TextBlock]:
         """The text blocks of a text layer (several for balloons), with their attributes."""
         if layer.kind not in ("text", "story_info"):

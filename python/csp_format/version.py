@@ -12,6 +12,9 @@ import re
 import sqlite3
 from dataclasses import dataclass
 
+from ._sqlite import quote
+from .errors import reads
+
 # (estimated CSP versions, first month in the corpus, marker labels), newest first.
 GENERATIONS: tuple[tuple[str, str, tuple[tuple[str, str], ...]], ...] = (
     ("5.1", "2026-10", (("Layer", "Has1_0_19"), ("BrushStyle", "WaterEdgeStyle"))),
@@ -67,6 +70,7 @@ def _level(column: str) -> int | None:
     return int(found.group(1)) if found else None
 
 
+@reads
 def read_version_info(database: sqlite3.Connection, image: bytes | None = None) -> VersionInfo:
     rows = database.execute("SELECT * FROM ParamScheme ORDER BY rowid").fetchall()
     names = [d[0] for d in database.execute("SELECT * FROM ParamScheme LIMIT 0").description]
@@ -100,11 +104,11 @@ def read_version_info(database: sqlite3.Connection, image: bytes | None = None) 
     for table, label, flag, lock_type, link in params:
         if lock_type != 4 or flag != 0 or link:
             continue
-        columns = {row[1] for row in database.execute(f'PRAGMA table_info("{table}")')}
+        columns = {row[1] for row in database.execute(f"PRAGMA table_info({quote(table)})")}
         if label not in columns:
             continue
         count = database.execute(
-            f'SELECT COUNT(*) FROM "{table}" WHERE "{label}" IS NOT NULL AND "{label}" != 0').fetchone()[0]
+            f"SELECT COUNT(*) FROM {quote(table)} WHERE {quote(label)} IS NOT NULL AND {quote(label)} != 0").fetchone()[0]
         if count:
             locking.append(f"{table}.{label}")
             level = _level(label)

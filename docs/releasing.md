@@ -12,7 +12,7 @@ API 文書に出ていない項目（`#[doc(hidden)]`）の変更は互換性の
 
 - `Cargo.toml` の `[workspace.package] version` と `[workspace.dependencies]` の `version`（同じ値）
 - `python/pyproject.toml` の `version` と `python/csp_format/__init__.py` の `__version__`
-- `CHANGELOG.md`: `[Unreleased]` の内容を新しい版の節に移し、日付と末尾のリンクを書く（0.1.0 は `## [0.1.0] - unreleased` の `unreleased` を公開の日付にする）
+- `CHANGELOG.md`: `[Unreleased]` の内容を新しい版の節に移し、日付と末尾のリンクを書く（`unreleased` となっている版は、公開の日付にする）
 
 ## 2. 確かめる
 
@@ -28,7 +28,7 @@ python tools/release/readme_links.py crates/*/README.md python/README.md   # 配
 
 CI（`.github/workflows/ci.yml`）も同じことを Linux・Windows・macOS と最低 Rust 版（1.89）で確かめる。
 
-CI はほかに、既知の脆弱性（`cargo audit`）と、ワークフローの Action がコミットで固定されていること（`tools/release/workflow_pins.py`）を見る。
+CI はほかに、わざと壊したファイルでの試験（`csp-lab` の `broken_files`、`python/tests/test_broken.py`）、受け入れる rusqlite の最低の版、Python 3.10 と最新、`mypy`、既知の脆弱性（`cargo audit`。毎週も実行）と、ワークフローの Action がコミットで固定されていること（`tools/release/workflow_pins.py`）を見る。
 開発に使う Rust の版は `rust-toolchain.toml` で決めてあり、Rust・ライブラリ・Action を上げるのは Dependabot の PR。
 
 ## 3. タグを打つ
@@ -36,8 +36,8 @@ CI はほかに、既知の脆弱性（`cargo audit`）と、ワークフロー�
 main にマージしてから:
 
 ```sh
-git tag v0.1.0
-git push origin v0.1.0
+git tag vX.Y.Z
+git push origin vX.Y.Z
 ```
 
 `.github/workflows/release.yml` が GitHub のリリースを作り、`cspf` の実行ファイル（Linux x86_64 静的リンク、Windows x86_64、macOS arm64 / x86_64）と Python のパッケージ、`SHA256SUMS.txt` を付ける。
@@ -66,6 +66,12 @@ python -m twine upload dist/*
 ```
 
 リリースに付いた `csp_format-*.whl` / `.tar.gz` をそのまま上げてもよい。
+
+## 直した脆弱性は版にして出す
+
+main で直しただけでは、crates.io と PyPI を使う人には届かない（N10）。依存か自分のコードの脆弱性を直したら、
+互換性のある版（0.2.0 → 0.2.1）をすぐ出す。毎週の `cargo audit` が失敗したら、それが合図。
+CHANGELOG の節に「公開したが main にだけある」版を残さない。
 
 ## 公開後
 
