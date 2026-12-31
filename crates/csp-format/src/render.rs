@@ -672,8 +672,9 @@ impl Renderer<'_> {
         if layer.kind == LayerKind::Correction
             && let Some(correction) = layer.row.blob("FilterLayerInfo").and_then(|data| Correction::parse(data).ok())
         {
-            // The corrected backdrop, mixed in by opacity and mask like a
-            // pass-through folder.
+            // Blend straight colours, not two copies of the backdrop's alpha.
+            // The result already includes the backdrop: children() will only
+            // mix it by layer opacity, mask and clipping coverage.
             self.report.correction_layers += 1;
             self.report.corrections_approximate += usize::from(correction.is_approximate());
             let filter = correction.filter();
@@ -683,9 +684,17 @@ impl Renderer<'_> {
                 if a <= 0.0 {
                     continue;
                 }
-                let out = filter.apply([0, 1, 2].map(|c| pixel[c] / a * 255.0));
+                let base = [0, 1, 2].map(|c| pixel[c] / a);
+                let rgb = base.map(|v| v * 255.0);
+                let out = if mode == BlendMode::Normal {
+                    filter.apply(rgb).map(|v| v / 255.0)
+                } else {
+                    let (color, strength) = filter.sample(rgb);
+                    let mixed = mode.blend(base, color.map(|v| v / 255.0));
+                    std::array::from_fn(|c| mixed[c] * strength + base[c] * (1.0 - strength))
+                };
                 for c in 0..3 {
-                    pixel[c] = out[c] / 255.0 * a;
+                    pixel[c] = out[c] * a;
                 }
             }
             return Ok(Some(Content { buffer, mode: None, masked: false }));
@@ -1375,6 +1384,59 @@ mod tests {
         assert_eq!(BlendMode::from_code(99), None);
         assert_eq!(BlendMode::from_code(36), Some(BlendMode::Divide));
         assert_eq!(BlendMode::Divide.code(), 36);
+    }
+
+    #[test]
+    fn correction_blends_before_opacity_and_preserves_backdrop_alpha() -> Result<()> {
+        use crate::database::SqlValue;
+
+        let mut file = ClipFile::create(&crate::NewCanvas { width: 4, height: 1, paper: None, ..Default::default() })?;
+        let mut base = RgbaImage::new(3, 1);
+        base.fill([64, 161, 191, 128]);
+        file.add_raster_layer("base", &base, (1, 0))?;
+        // Use the raster's alpha plane as a mask: half coverage, then full.
+        let mut mask = RgbaImage::new(2, 1);
+        mask.fill([0, 0, 0, 255]);
+        mask.set_pixel(0, 0, [0, 0, 0, 128]);
+        let id = file.add_raster_layer("correction", &mask, (2, 0))?;
+        let mipmap = file.layers.get(id).unwrap().render_mipmap;
+        crate::database::add_column(file.database(), "Layer", "FilterLayerInfo")?;
+        // FilterLayerInfo: a constant magenta gradient map with one stop.
+        let map = |alpha: u32| vec![9, 48, 44, 16, 28, 1, 16, u32::MAX, 0, u32::MAX, alpha, 0, 0, 0];
+        for (words, mode, opacity, clipped, expected) in [
+            // Overlay gives [128, 67, 255], then half opacity.
+            (map(u32::MAX), BlendMode::Overlay, 128, false, [96, 114, 223, 128]),
+            (map(0x8000_8000), BlendMode::Normal, 256, false, [160, 80, 223, 128]),
+            (map(0), BlendMode::Multiply, 256, false, [64, 161, 191, 128]),
+            (map(0x8000_8000), BlendMode::Multiply, 256, false, [64, 80, 191, 128]),
+            // Invert is not a gradient: its output is [191, 94, 64].
+            (vec![6, 0], BlendMode::Multiply, 256, true, [48, 59, 48, 128]),
+            (vec![6, 0], BlendMode::Normal, 256, false, [191, 94, 64, 128]),
+        ] {
+            file.set_layer_values(
+                id,
+                [
+                    ("LayerType", SqlValue::Integer(4096)),
+                    ("LayerVisibility", SqlValue::Integer(3)),
+                    ("LayerLayerMaskMipmap", SqlValue::Integer(mipmap)),
+                    ("LayerRenderMipmap", SqlValue::Integer(0)),
+                    ("FilterLayerInfo", SqlValue::Blob(words.into_iter().flat_map(u32::to_be_bytes).collect())),
+                    ("LayerComposite", SqlValue::Integer(mode.code())),
+                    ("LayerOpacity", SqlValue::Integer(opacity)),
+                    ("LayerClip", SqlValue::Integer(i64::from(clipped))),
+                ],
+            )?;
+            let (image, report) = render(&file, RenderOptions::default())?;
+            assert_eq!(report.correction_layers, 1);
+            assert_eq!(report.masked, 1);
+            assert_eq!(image.pixel(0, 0), [0; 4]);
+            assert_eq!(image.pixel(1, 0), [64, 161, 191, 128]);
+            if mode == BlendMode::Overlay {
+                assert_eq!(image.pixel(2, 0), [80, 137, 207, 128]);
+            }
+            assert_eq!(image.pixel(3, 0), expected, "{mode:?}");
+        }
+        Ok(())
     }
 
     #[test]

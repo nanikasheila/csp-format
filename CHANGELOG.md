@@ -8,6 +8,11 @@ raise the minor version).
 
 ## [Unreleased]
 
+### Fixed
+
+- Rendering now uses the blend mode of a correction layer instead of
+  treating it as Normal. The backdrop keeps its alpha.
+
 ## [0.2.1] - 2026-12-25
 
 Documentation only; the code is that of 0.2.0.
