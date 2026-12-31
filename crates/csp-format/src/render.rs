@@ -930,14 +930,40 @@ impl Renderer<'_> {
     /// that halving it keeps the grid of the canvas-sized image.
     fn material_at_canvas_size(&self, layer: &Layer) -> Result<Option<(RgbaImage, (i64, i64))>> {
         let original = layer.row.int("ResizableOriginalMipmap");
-        let Some(placement) = layer.row.blob("ResizableImageInfo").and_then(|data| Placement::parse(data).ok()) else {
-            return Ok(None);
-        };
+        let Some(data) = layer.row.blob("ResizableImageInfo") else { return Ok(None) };
+        let Ok(mut placement) = Placement::parse(data) else { return Ok(None) };
         if original == 0 {
             return Ok(None);
         }
         let (width, height) = (self.file.canvas.width_px as i64, self.file.canvas.height_px as i64);
         let offset = (layer.offset.0 as f64, layer.offset.1 as f64);
+        // Repeat at canvas resolution, before making smaller views. Bound both
+        // the period and the full-size work buffer as for layer effects.
+        if width as u64 * height as u64 <= EFFECT_PIXELS_MAX
+            && let Some((w, h)) = placement.repeat_size(data)
+            && w as i64 <= width
+            && h as i64 <= height
+        {
+            let Some((source, scale)) = self.level(original, 1.0)? else { return Ok(None) };
+            if source.data.is_none() {
+                return Ok(None);
+            }
+            let (x, y) = placement.corners[0];
+            placement.corners = [(0., 0.), (w as f64, 0.), (0., h as f64), (w as f64, h as f64)];
+            let Some(pattern) = placement.draw(&source.to_rgba()?, scale, (0., 0.), w, h, 1.) else {
+                return Ok(None);
+            };
+            // Start at the copy covering (0, 0), even if the original is off the canvas.
+            let first = |origin: f64, period: u32| -((-origin).round() as i64).rem_euclid(period as i64);
+            let (left, top) = (first(x + offset.0, w), first(y + offset.1, h));
+            let mut image = RgbaImage::try_new(width as u32, height as u32)?;
+            for y in (top..height).step_by(h as usize) {
+                for x in (left..width).step_by(w as usize) {
+                    image.paste(&pattern, x, y);
+                }
+            }
+            return Ok(Some((image, (0, 0))));
+        }
         let (x0, y0, x1, y1) = placement.bounds(offset, 1.0);
         let (x0, y0) = ((x0.clamp(0, width) / 256) * 256, (y0.clamp(0, height) / 256) * 256);
         let (x1, y1) = (x1.clamp(0, width), y1.clamp(0, height));
@@ -1390,6 +1416,53 @@ mod tests {
         source.data[0] = [0.5, 0.5, 0.5, 1.0];
         backdrop.composite(&source, BlendMode::Multiply, |_| 1.0);
         assert_eq!(backdrop.data[0], [0.25, 0.25, 0.25, 1.0]);
+    }
+
+    #[test]
+    fn repeated_material_keeps_canvas_phase() -> Result<()> {
+        use crate::database::SqlValue;
+
+        let mut file = ClipFile::create(&crate::NewCanvas { width: 11, height: 8, paper: None, ..Default::default() })?;
+        let mut pattern = RgbaImage::new(3, 2);
+        for y in 0..2 {
+            for x in 0..3 {
+                pattern.set_pixel(x, y, [x as u8 * 100, y as u8 * 90, 50, 255]);
+            }
+        }
+        let id = file.add_raster_layer("pattern", &pattern, (0, 0))?;
+        let mipmap = file.layers.get(id).unwrap().render_mipmap;
+        for column in ["ResizableOriginalMipmap", "ResizableImageInfo"] {
+            crate::database::add_column(file.database(), "Layer", column)?;
+        }
+        // Fractional sides 2.2 x 1.6 snap up to 3 x 2. The first copy
+        // starts at (-4, 1) after the layer offset, entirely off-canvas.
+        let mut info = vec![0u8; 120];
+        for (at, value) in [(0, 120u32), (16, 1), (20, 3), (32, 3), (36, 2)] {
+            info[at..at + 4].copy_from_slice(&value.to_be_bytes());
+        }
+        for value in [0.6f64, -0.2, 2.8, -0.2, 0.6, 1.4, 2.8, 1.4] {
+            info.extend(value.to_be_bytes());
+        }
+        file.set_layer_values(
+            id,
+            [
+                ("LayerRenderMipmap", SqlValue::Integer(0)),
+                ("ResizableOriginalMipmap", SqlValue::Integer(mipmap)),
+                ("ResizableImageInfo", SqlValue::Blob(info)),
+                ("LayerOffsetX", SqlValue::Integer(-5)),
+                ("LayerOffsetY", SqlValue::Integer(1)),
+            ],
+        )?;
+        let (image, report) = render(&file, RenderOptions::default())?;
+        assert_eq!(report.material_layers, 1);
+        for y in 0..image.height {
+            for x in 0..image.width {
+                assert_eq!(image.pixel(x, y), pattern.pixel((x + 4) % 3, (y + 1) % 2), "at {x},{y}");
+            }
+        }
+        let (preview, _) = render(&file, RenderOptions { scale: 0.5, size: None })?;
+        assert_eq!(preview.pixels, image.halve().pixels);
+        Ok(())
     }
 
     #[test]
