@@ -8,7 +8,7 @@ use csp_format::{
     },
     edit::NewLayer,
     effect::{Border, LayerEffects},
-    render::{BlendMode, render, render_frame},
+    render::{BlendMode, RenderOptions, render, render_frame},
 };
 
 fn canvas() -> Result<ClipFile> {
@@ -117,6 +117,14 @@ fn repeat_precedes_border() -> Result<()> {
 #[test]
 fn repeated_material_uses_the_canvas_tone_grid() -> Result<()> {
     let (mut file, id) = material(true, -8)?;
+    let tone = fixed_tone(&mut file, id)?;
+    let expected = tone.draw(&solid(8, [0, 0, 0, 255]), (0, 0));
+    assert!(expected.pixels.contains(&255));
+    assert_eq!(draw(&file)?.pixels, expected.pixels);
+    Ok(())
+}
+
+fn fixed_tone(file: &mut ClipFile, id: i64) -> Result<csp_format::tone::Tone> {
     for key in ["LayerEffectInfo", "LayerEffectAttached"] {
         add_column(file.database(), "Layer", key)?;
     }
@@ -127,12 +135,10 @@ fn repeated_material_uses_the_canvas_tone_grid() -> Result<()> {
     }
     tone[4..12].copy_from_slice(&300f64.to_be_bytes());
     tone[24..32].copy_from_slice(&100f64.to_be_bytes());
-    let expected = csp_format::tone::Tone::parse(&tone).unwrap().draw(&solid(8, [0, 0, 0, 255]), (0, 0));
+    let settings = csp_format::tone::Tone::parse(&tone).unwrap();
     let effects = LayerEffects { version: 2, sections: vec![("EffectTone".into(), tone)] };
     file.set_layer_values(id, [("LayerEffectInfo", Blob(effects.to_bytes())), ("LayerEffectAttached", I(1))])?;
-    assert!(expected.pixels.contains(&255));
-    assert_eq!(draw(&file)?.pixels, expected.pixels);
-    Ok(())
+    Ok(settings)
 }
 
 #[test]
@@ -278,6 +284,18 @@ fn identity_keyframe() -> Result<()> {
     red(&mut f, id)?;
     border(&mut f, id)?;
     let before = draw(&f)?;
+    let mut state = keyframe(&mut f, id, 0.)?;
+    let (after, _) = render_frame(&f, &state, Default::default())?;
+    assert_eq!(after.pixels, before.pixels);
+    state.transforms.get_mut(&id).unwrap().map = Affine([1., 0., 2., 0., 1., 0.]);
+    let (translated, report) = render_frame(&f, &state, Default::default())?;
+    assert_eq!(translated.pixel(3, 1), [255, 0, 0, 255]);
+    assert_eq!(translated.pixel(6, 1), [255; 4]);
+    assert_eq!(report.effects.get("EffectEdge"), Some(&1));
+    Ok(())
+}
+
+fn keyframe(f: &mut ClipFile, id: i64, dx: f64) -> Result<FrameState> {
     for name in ["TimeLineOriginalMipmap", "TimeLineLayerKeyFrameEnabled"] {
         add_column(f.database(), "Layer", name)?;
     }
@@ -287,14 +305,76 @@ fn identity_keyframe() -> Result<()> {
         [("TimeLineOriginalMipmap", I(mipmap)), ("TimeLineLayerKeyFrameEnabled", I(1)), ("LayerRenderMipmap", I(0))],
     )?;
     let mut state = FrameState::default();
-    state.transforms.insert(id, LayerTransform { map: Affine::IDENTITY, opacity: None });
-    let (after, _) = render_frame(&f, &state, Default::default())?;
-    let sample = |img: RgbaImage| [1, 4].map(|x| img.pixel(x, 1));
-    assert_eq!(sample(after), sample(before));
-    state.transforms.get_mut(&id).unwrap().map = Affine([1., 0., 2., 0., 1., 0.]);
-    let (translated, report) = render_frame(&f, &state, Default::default())?;
-    assert_eq!(translated.pixel(3, 1), [255, 0, 0, 255]);
-    assert_eq!(translated.pixel(6, 1), [255; 4]);
-    assert_eq!(report.effects.get("EffectEdge"), Some(&1));
+    state.transforms.insert(id, LayerTransform { map: Affine([1., 0., dx, 0., 1., 0.]), opacity: None });
+    Ok(state)
+}
+
+#[test]
+fn keyframed_tone_is_filtered_at_preview_size() -> Result<()> {
+    let mut f = canvas()?;
+    let id = f.add_raster_layer("ink", &solid(8, [0, 0, 0, 255]), (0, 0))?;
+    fixed_tone(&mut f, id)?;
+    let options = RenderOptions { scale: 0.25, size: None };
+    let original = render(&f, options)?.0;
+    let mut state = keyframe(&mut f, id, 0.)?;
+    assert_eq!(render_frame(&f, &state, options)?.0.pixels, original.pixels);
+    state.transforms.get_mut(&id).unwrap().map = Affine([1., 0., 4., 0., 1., 0.]);
+    let moved = render_frame(&f, &state, options)?.0;
+    assert_eq!(moved.pixel(1, 0), original.pixel(0, 0));
+    Ok(())
+}
+
+#[test]
+fn keyframe_moves_the_mask_with_or_without_a_border() -> Result<()> {
+    let mut f = canvas()?;
+    let mask = f.add_raster_layer("mask", &solid(3, [0, 0, 0, 255]), (0, 0))?;
+    f.set_layer_visible(mask, false)?;
+    let mipmap = f.layers.get(mask).unwrap().render_mipmap;
+    let id = f.add_raster_layer("ink", &solid(8, [0, 0, 0, 255]), (0, 0))?;
+    f.set_layer_values(id, [("LayerVisibility", I(3)), ("LayerLayerMaskMipmap", I(mipmap))])?;
+    let state = keyframe(&mut f, id, 3.)?;
+    for edge in [false, true] {
+        if edge {
+            border(&mut f, id)?;
+        }
+        let (image, report) = render_frame(&f, &state, Default::default())?;
+        assert_eq!(report.masked, 1);
+        assert_eq!(image.pixel(4, 1), [0, 0, 0, 255]);
+        assert_eq!(image.pixel(0, 1), [0; 4]);
+        // The white border has half coverage two pixels from the ink.
+        assert_eq!(image.pixel(1, 1), if edge { [255, 255, 255, 128] } else { [0; 4] });
+        assert_eq!(image.pixel(6, 1), if edge { [255; 4] } else { [0; 4] });
+    }
+    Ok(())
+}
+
+#[test]
+fn unreadable_gradient_falls_back_to_moving_pixels() -> Result<()> {
+    let mut f = canvas()?;
+    let id = f.add_raster_layer("ink", &solid(4, [0, 0, 0, 255]), (0, 0))?;
+    add_column(f.database(), "Layer", "GradationFillInfo")?;
+    f.set_layer_value(id, "GradationFillInfo", Blob(vec![0; 8]))?;
+    let state = keyframe(&mut f, id, 2.)?;
+    let image = render_frame(&f, &state, Default::default())?.0;
+    assert_eq!(image.pixel(0, 1), [0; 4]);
+    assert_eq!(image.pixel(5, 1), [0, 0, 0, 255]);
+    Ok(())
+}
+
+#[test]
+fn correction_in_pass_through_folder_can_anchor_a_clip() -> Result<()> {
+    let mut f = canvas()?;
+    f.add_raster_layer("paper", &solid(8, [255; 4]), (0, 0))?;
+    let folder = f.add_layer(f.canvas.root_folder, NewLayer::Folder, "base")?;
+    f.set_layer_blend(folder, BlendMode::PassThrough)?;
+    let id = f.add_layer(folder, NewLayer::Raster, "invert")?;
+    add_column(f.database(), "Layer", "FilterLayerInfo")?;
+    f.set_layer_values(
+        id,
+        [("LayerType", I(4096)), ("LayerRenderMipmap", I(0)), ("FilterLayerInfo", Blob(vec![0, 0, 0, 6, 0, 0, 0, 0]))],
+    )?;
+    let green = f.add_raster_layer("green", &solid(8, [0, 255, 0, 255]), (0, 0))?;
+    f.set_layer_clipping(green, true)?;
+    assert_eq!(draw(&f)?.pixel(0, 1), [0, 255, 0, 255]);
     Ok(())
 }

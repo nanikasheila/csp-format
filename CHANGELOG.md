@@ -16,7 +16,7 @@ raise the minor version).
   Repeated image materials keep their pattern under borders and tones.
 - Clipping a pass-through folder preserves the base alpha. Using one as
   a clipping base excludes pixels contributed solely by the backdrop.
-- Keyframed pixels keep their layer colour, tone and border. Gradients
+- Keyframed pixels keep their layer colour, tone, mask and border. Gradients
   follow their folder's 2D camera.
 
 ## [0.2.1] - 2026-12-25

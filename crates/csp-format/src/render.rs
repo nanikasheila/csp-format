@@ -566,8 +566,9 @@ impl Renderer<'_> {
                 None => layer.opacity_fraction(),
             };
             let mut coverage = vec![opacity as f32; self.width * self.height];
-            if layer.mask_enabled
-                && !content.masked
+            if content.masked {
+                self.report.masked += 1;
+            } else if layer.mask_enabled
                 && let Some(mask) = self.mask(layer)?
             {
                 self.report.masked += 1;
@@ -577,10 +578,10 @@ impl Renderer<'_> {
             }
             self.report.drawn += 1;
             if !layer.clipping {
-                // A clipped layer cannot add to the shape. Corrections only
-                // change colour. Nested pass-through folders supply their own alpha.
+                // A correction covers the backdrop it adjusts, as when used
+                // directly as a clipping base. Nested folders supply their own alpha.
                 if let Some(dest) = shape.as_deref_mut() {
-                    if content.mode.is_some() {
+                    if content.mode.is_some() || layer.kind == LayerKind::Correction {
                         add_alpha(dest, |i| content.buffer.data[i][3] * coverage[i]);
                     } else if let Some(alpha) = &folder_alpha {
                         add_alpha(dest, |i| alpha[i] * coverage[i]);
@@ -747,18 +748,23 @@ impl Renderer<'_> {
             return Ok(Some(Content { buffer, mode: None, masked: false }));
         }
         let effects = self.effects(layer);
+        let gradient = if layer.kind == LayerKind::Gradient {
+            layer.row.blob("GradationFillInfo").and_then(|data| Gradient::parse(data).ok())
+        } else {
+            None
+        };
         let transform = self.frame.transforms.get(&layer.main_id).map(|t| t.map);
         let plain =
             self.camera.is_some() && layer.kind == LayerKind::Raster && !effects.any() && layer_colors(layer).is_none();
-        // Never use a gradient's cached pixels. For moving rasters combine
-        // both maps so the original is sampled only once.
-        if layer.kind != LayerKind::Gradient
+        // Prefer a readable gradient to cached pixels. For moving rasters
+        // combine both maps so the original is sampled only once.
+        if gradient.is_none()
             && (transform.is_some() || plain)
             && let Some((buffer, masked)) = self.keyframed(layer, &transform.unwrap_or(Affine::IDENTITY), &effects)?
         {
             return Ok(Some(Content { buffer, mode: Some(mode), masked }));
         }
-        let Some(mut content) = self.paint(layer, mode, &effects)? else { return Ok(None) };
+        let Some(mut content) = self.paint(layer, mode, &effects, gradient)? else { return Ok(None) };
         if let Some(camera) = self.camera {
             content.buffer = self.warp_buffer(&content.buffer, &camera)?;
         }
@@ -766,12 +772,16 @@ impl Renderer<'_> {
     }
 
     /// A paint layer in canvas coordinates, before the camera transform.
-    fn paint(&mut self, layer: &Layer, mode: BlendMode, effects: &Effects) -> Result<Option<Content>> {
+    fn paint(
+        &mut self,
+        layer: &Layer,
+        mode: BlendMode,
+        effects: &Effects,
+        gradient: Option<Gradient>,
+    ) -> Result<Option<Content>> {
         // Gradient layers are drawn from their settings, as CSP does when it
         // opens a file; the pixels some files store are a cache.
-        if layer.kind == LayerKind::Gradient
-            && let Some(mut gradient) = layer.row.blob("GradationFillInfo").and_then(|data| Gradient::parse(data).ok())
-        {
+        if let Some(mut gradient) = gradient {
             // Its points are relative to the layer's offset (a moved layer),
             // as vector points are.
             let (dx, dy) = (layer.offset.0 as f64, layer.offset.1 as f64);
@@ -1084,7 +1094,28 @@ impl Renderer<'_> {
         if let Some(camera) = &self.camera {
             inverse = inverse.then_after(camera);
         }
-        let (image, origin, masked) = self.apply_effects(layer, offscreen.to_rgba()?, layer.pixel_origin(), effects)?;
+        let (mut image, origin, mut masked) =
+            self.apply_effects(layer, offscreen.to_rgba()?, layer.pixel_origin(), effects)?;
+        // Keep the mask in original coordinates, even without a border.
+        if !masked && layer.mask_enabled {
+            masked = self.fold_mask(layer, &mut image, origin)?;
+        }
+        // Avoid point-sampling a full-size halftone or thin edge at preview
+        // scale. An unmoved layer uses exactly the static mipmap grid.
+        let mut source_scale = (1.0, 1.0);
+        if effects.any() {
+            if inverse == Affine::IDENTITY {
+                return Ok(Some((self.place(image, origin, 1.0)?, masked)));
+            }
+            // Each row of the inverse gives the source span along that axis.
+            let [a, b, _, d, e, _] = inverse.0;
+            let size = |n: u32, span: f64| ((n as f64 * (self.scale / span).min(1.0)).round() as u32).max(1);
+            let (w, h) = (size(image.width, a.hypot(b)), size(image.height, d.hypot(e)));
+            if w < image.width || h < image.height {
+                source_scale = (w as f64 / image.width as f64, h as f64 / image.height as f64);
+                image = image.try_resize_area(w, h)?;
+            }
+        }
         let (w, h) = (image.width as usize, image.height as usize);
         let fetch = |x: usize, y: usize| {
             let p = image.pixel(x as u32, y as u32);
@@ -1096,7 +1127,8 @@ impl Renderer<'_> {
             for x in 0..self.width {
                 let canvas = ((x as f64 + 0.5) / self.scale, (y as f64 + 0.5) / self.scale);
                 let (sx, sy) = inverse.apply(canvas);
-                let (sx, sy) = (sx - origin.0 as f64 - 0.5, sy - origin.1 as f64 - 0.5);
+                let (sx, sy) =
+                    ((sx - origin.0 as f64) * source_scale.0 - 0.5, (sy - origin.1 as f64) * source_scale.1 - 0.5);
                 buffer.data[y * self.width + x] = bilinear(w, h, &fetch, sx, sy);
             }
         }
@@ -1385,8 +1417,7 @@ fn exact_halvings(factor: f64) -> u32 {
 struct Content {
     buffer: Buffer,
     mode: Option<BlendMode>,
-    /// The layer mask is already in the buffer (a border was drawn around
-    /// the masked image).
+    /// The mask was applied before drawing a border or moving the layer.
     masked: bool,
 }
 
