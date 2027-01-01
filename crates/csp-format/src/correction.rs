@@ -196,8 +196,17 @@ pub struct Filter<'a> {
 impl Filter<'_> {
     /// The corrected colour of a straight sRGB colour (0..255 per channel).
     pub fn apply(&self, rgb: [f32; 3]) -> [f32; 3] {
+        let (color, alpha) = self.sample(rgb);
+        if alpha == 1.0 {
+            return color;
+        }
+        std::array::from_fn(|i| (color[i] * alpha + rgb[i] * (1.0 - alpha)).clamp(0.0, 255.0))
+    }
+
+    /// Keep the gradient's own opacity separate until after the layer blend.
+    pub(crate) fn sample(&self, rgb: [f32; 3]) -> ([f32; 3], f32) {
         if let Some(tables) = &self.tables {
-            return std::array::from_fn(|c| lookup(&tables[c], rgb[c]));
+            return (std::array::from_fn(|c| lookup(&tables[c], rgb[c])), 1.0);
         }
         let out = match self.correction {
             Correction::HueSaturationValue { hue, saturation, value } => {
@@ -214,12 +223,11 @@ impl Filter<'_> {
             Correction::GradientMap(ramp) => {
                 let y = 0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2];
                 let c = ramp.color((y / 255.0) as f64);
-                let a = c[3] as f32;
-                std::array::from_fn(|i| c[i] as f32 * 255.0 * a + rgb[i] * (1.0 - a))
+                return (std::array::from_fn(|i| c[i] as f32 * 255.0), c[3] as f32);
             }
             _ => rgb,
         };
-        out.map(|v| v.clamp(0.0, 255.0))
+        (out.map(|v| v.clamp(0.0, 255.0)), 1.0)
     }
 }
 
