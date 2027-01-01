@@ -6,7 +6,7 @@
 //! `ResizableImageInfo` (big endian, 184 bytes in the corpus):
 //!
 //! ```text
-//! +0   u32 120, 16, 4, 0, 1, 3, 2, 2 (meaning unknown)
+//! +0   u32 120, 16, 4, 0, ?, ?, 2, 2 (+16/+20: 0/0 or 1/3, see repeat_size)
 //! +32  u32 original width, height (pixels)
 //! +40  f64 scale x, scale y
 //! +56  f64 0 (rotation, unconfirmed)
@@ -66,6 +66,24 @@ impl Placement {
             bail!("ResizableImageInfo without a usable size or corners");
         }
         Ok(placement)
+    }
+
+    /// Inferred for the observed header and upright, base-level patterns only.
+    /// At half scale and below, sampling the original aliases fine detail.
+    pub(crate) fn repeat_size(&self, data: &[u8]) -> Option<(u32, u32)> {
+        let [(x, y), (r, yr), (xb, b), br] = self.corners;
+        if data.len() != CORNERS_AT + 64
+            || be_u32_at(data, 0) != CORNERS_AT as u32
+            || (be_u32_at(data, 16), be_u32_at(data, 20)) != (1, 3)
+            || yr != y
+            || xb != x
+            || br != (r, b)
+        {
+            return None;
+        }
+        let (w, h) = (r - x, b - y);
+        let supported = |span: f64, size: u32| span > size as f64 * 0.5 && span <= size as f64;
+        (supported(w, self.width) && supported(h, self.height)).then(|| (w.ceil() as u32, h.ceil() as u32))
     }
 
     /// The homography mapping canvas points back into the original image
@@ -228,6 +246,23 @@ mod tests {
             data[128 + 16 * i..136 + 16 * i].copy_from_slice(&y.to_be_bytes());
         }
         data
+    }
+
+    #[test]
+    fn repeat_requires_known_header_and_upright_base_level() {
+        let mut data = blob(4, 4, [(0., 0.), (3., 0.), (0., 3.), (3., 3.)]);
+        data[..4].copy_from_slice(&120u32.to_be_bytes());
+        let mut placement = Placement::parse(&data).unwrap();
+        assert_eq!(placement.repeat_size(&data), None);
+        data[16..20].copy_from_slice(&1u32.to_be_bytes());
+        data[20..24].copy_from_slice(&3u32.to_be_bytes());
+        assert_eq!(placement.repeat_size(&data), Some((3, 3)));
+        for width in [-3., 0., 2., 5.] {
+            placement.corners = [(0., 0.), (width, 0.), (0., 3.), (width, 3.)];
+            assert_eq!(placement.repeat_size(&data), None);
+        }
+        placement.corners = [(0., 0.), (3., 0.), (0., 3.), (2.9, 3.)];
+        assert_eq!(placement.repeat_size(&data), None);
     }
 
     #[test]
