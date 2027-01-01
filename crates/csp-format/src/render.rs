@@ -438,6 +438,7 @@ struct Renderer<'a> {
     height: usize,
     report: RenderReport,
     frame: &'a FrameState,
+    visibility: &'a BTreeMap<i64, bool>,
     /// Inside a 2D camera folder: output canvas position → the canvas
     /// position shown there. Pixel layers are then sampled once through
     /// the camera (and their keyframe transform).
@@ -452,6 +453,46 @@ struct Renderer<'a> {
 ///
 /// An animated file is drawn at its current frame (see the module notes).
 pub fn render(file: &ClipFile, options: RenderOptions) -> Result<(RgbaImage, RenderReport)> {
+    render_with_visibility(file, options, &BTreeMap::new())
+}
+
+/// Like [`render`], but override the visibility of layers and folders for this
+/// call only. Keys are layer `MainId`s. Omitted layers keep their own visibility.
+///
+/// Showing a layer does not reveal a hidden parent, change the current cel or
+/// bypass clipping. The root folder and IDs not reachable from it are errors.
+/// To edit the document instead, use [`ClipFile::set_layer_visible`].
+///
+/// ```
+/// use std::collections::BTreeMap;
+/// use csp_format::{ClipFile, NewCanvas, RgbaImage, render::render_with_visibility};
+///
+/// let mut file = ClipFile::create(&NewCanvas { width: 4, height: 4, paper: None, ..Default::default() })?;
+/// let mut red = RgbaImage::new(1, 1);
+/// red.fill([255, 0, 0, 255]);
+/// let id = file.add_raster_layer("red", &red, (0, 0))?;
+/// let (image, _) = render_with_visibility(&file, Default::default(), &BTreeMap::from([(id, false)]))?;
+/// assert_eq!(image.pixel(0, 0)[3], 0);
+/// assert!(file.layers.get(id).unwrap().visible);
+/// # Ok::<(), csp_format::Error>(())
+/// ```
+pub fn render_with_visibility(
+    file: &ClipFile,
+    options: RenderOptions,
+    visibility: &BTreeMap<i64, bool>,
+) -> Result<(RgbaImage, RenderReport)> {
+    if !visibility.is_empty() {
+        // Check the whole tree, including descendants of hidden folders.
+        let mut found = 0;
+        file.layers.root.walk(0, &mut |node, depth| {
+            if depth != 0 && visibility.contains_key(&node.layer.main_id) {
+                found += 1;
+            }
+        });
+        if found != visibility.len() {
+            bail!("Visibility overrides must refer to reachable, non-root layers");
+        }
+    }
     let mut state = match Animation::read(file) {
         Ok(Some(animation)) => {
             let frame = animation.current_timeline().map_or(0.0, |t| t.current_frame);
@@ -460,13 +501,22 @@ pub fn render(file: &ClipFile, options: RenderOptions) -> Result<(RgbaImage, Ren
         _ => FrameState::default(),
     };
     state.cameras.clear();
-    render_frame(file, &state, options)
+    render_selected(file, &state, options, visibility)
 }
 
 /// Render the canvas as a frame's state changes it (see
 /// [`Animation::frame_state`]). Crop to [`Animation::frame`] for what an
 /// image-sequence export shows.
 pub fn render_frame(file: &ClipFile, frame: &FrameState, options: RenderOptions) -> Result<(RgbaImage, RenderReport)> {
+    render_selected(file, frame, options, &BTreeMap::new())
+}
+
+fn render_selected(
+    file: &ClipFile,
+    frame: &FrameState,
+    options: RenderOptions,
+    visibility: &BTreeMap<i64, bool>,
+) -> Result<(RgbaImage, RenderReport)> {
     let scale = options.scale.clamp(1e-3, 1.0);
     let canvas = &file.canvas;
     if canvas.width_px as u64 * canvas.height_px as u64 > MAX_PIXELS {
@@ -479,7 +529,8 @@ pub fn render_frame(file: &ClipFile, frame: &FrameState, options: RenderOptions)
             ((file.canvas.height_px as f64 * scale).floor() as usize).max(1),
         ),
     };
-    let mut renderer = Renderer { file, scale, width, height, report: RenderReport::default(), frame, camera: None };
+    let mut renderer =
+        Renderer { file, scale, width, height, report: RenderReport::default(), frame, visibility, camera: None };
     let mut canvas = Buffer::new(width, height)?;
     renderer.children(&file.layers.root, &mut canvas, None)?;
     let mut report = renderer.report;
@@ -536,7 +587,7 @@ impl Renderer<'_> {
             {
                 done.flush(target);
             }
-            if !layer.visible
+            if !self.visibility.get(&layer.main_id).copied().unwrap_or(layer.visible)
                 || layer.layer_type == LAYER_TYPE_LIGHT_TABLE
                 || self.frame.hidden.contains(&layer.main_id)
             {
@@ -1516,6 +1567,74 @@ pub fn psnr(a: &RgbaImage, b: &RgbaImage) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn visibility_overrides_match_edits_without_changing_the_file() -> Result<()> {
+        use crate::edit::NewLayer;
+
+        let mut file = ClipFile::create(&crate::NewCanvas { width: 4, height: 4, paper: None, ..Default::default() })?;
+        let folder = file.add_layer(file.canvas.root_folder, NewLayer::Folder, "alternate")?;
+        let base = file.add_layer(folder, NewLayer::Raster, "base")?;
+        let mut pixel = RgbaImage::new(1, 1);
+        pixel.fill([255, 0, 0, 255]);
+        file.set_layer_pixels(base, &pixel, (1, 1))?;
+        let clip = file.add_layer(folder, NewLayer::Raster, "clipped")?;
+        pixel.fill([0, 0, 255, 255]);
+        file.set_layer_pixels(clip, &pixel, (1, 1))?;
+        file.set_layer_clipping(clip, true)?;
+        file.set_layer_visible(folder, false)?;
+        let before = file.to_bytes()?;
+        let file = ClipFile::from_bytes(before.clone())?;
+
+        for (visibility, expected) in [
+            (BTreeMap::new(), [0; 4]),
+            (BTreeMap::from([(base, true)]), [0; 4]),
+            (BTreeMap::from([(folder, true)]), [0, 0, 255, 255]),
+            (BTreeMap::from([(folder, true), (clip, false)]), [255, 0, 0, 255]),
+            (BTreeMap::from([(folder, true), (base, false), (clip, true)]), [0; 4]),
+        ] {
+            let (image, report) = render_with_visibility(&file, RenderOptions::default(), &visibility)?;
+            assert_eq!(image.pixel(1, 1), expected);
+            let mut copy = ClipFile::from_bytes(before.clone())?;
+            for (id, visible) in visibility {
+                copy.set_layer_visible(id, visible)?;
+            }
+            let (edited, edited_report) = render(&copy, RenderOptions::default())?;
+            assert_eq!(image.pixels, edited.pixels);
+            assert_eq!(serde_json::to_value(report).unwrap(), serde_json::to_value(edited_report).unwrap());
+        }
+        assert_eq!(render(&file, RenderOptions::default())?.0.pixel(1, 1), [0; 4]);
+        assert!(!file.is_modified());
+        assert!(file.to_bytes()? == before);
+        Ok(())
+    }
+
+    #[test]
+    fn visibility_overrides_respect_frame_exclusions() -> Result<()> {
+        let mut file = ClipFile::create(&crate::NewCanvas { width: 4, height: 4, paper: None, ..Default::default() })?;
+        let mut pixel = RgbaImage::new(1, 1);
+        pixel.fill([0, 255, 0, 255]);
+        let id = file.add_raster_layer("cel", &pixel, (0, 0))?;
+        let mut frame = FrameState::default();
+        frame.hidden.insert(id);
+        let visibility = BTreeMap::from([(id, true)]);
+        let (image, _) = render_selected(&file, &frame, RenderOptions::default(), &visibility)?;
+        assert_eq!(image.pixel(0, 0)[3], 0);
+        Ok(())
+    }
+
+    #[test]
+    fn visibility_overrides_reject_root_unknown_and_unreachable_layers() -> Result<()> {
+        let mut file = ClipFile::create(&crate::NewCanvas { width: 4, height: 4, ..Default::default() })?;
+        // Keep the layer row but detach its node from the render tree.
+        let detached = file.layers.root.children.pop().unwrap().layer.main_id;
+        assert!(file.layers.get(detached).is_some());
+        for id in [file.canvas.root_folder, i64::MAX, detached] {
+            let visibility = BTreeMap::from([(id, false)]);
+            assert!(render_with_visibility(&file, RenderOptions::default(), &visibility).is_err());
+        }
+        Ok(())
+    }
 
     #[test]
     fn blend_modes_match_their_definitions() {

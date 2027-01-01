@@ -8,6 +8,11 @@ raise the minor version).
 
 ## [Unreleased]
 
+### Added
+
+- `csp_format::render::render_with_visibility` overrides layer and folder
+  visibility for a single render without editing the document.
+
 ### Fixed
 
 - Rendering now uses the blend mode of a correction layer instead of
