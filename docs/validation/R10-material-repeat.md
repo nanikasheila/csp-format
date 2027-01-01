@@ -13,8 +13,9 @@ For an upright rectangle with both scales in (0.5, 1], round the top-left
 including the layer offset, ceil each side length, and draw one period at
 canvas resolution. Repeat it on both axes before downsampling. This applies
 only to the observed header, periods fitting the canvas and canvases within
-the existing 40 MP limit for full-size work buffers. Stored pixels and the
-separate path for full-size effects are unchanged.
+the existing 40 MP limit for full-size work buffers. Apply borders and
+tones to the repeated image before downsampling. Stored pixels still
+take precedence over generation from the original.
 
 Keep single placement for other cases. In particular, repeating a strongly
 reduced material with bilinear sampling dropped one direct match from
@@ -28,6 +29,9 @@ pixel against a 3 × 2 pattern with a known offset, and checks that the
 half-size view matches downsampling the full result. The placement test
 rejects other flags, flips, degenerate or distorted rectangles and scales
 outside the supported range.
+
+The [layer settings tests](R10-layer-settings.md) also exercise repeat
+with a border and with layer colour enabled.
 
 ## Earlier local comparison
 
