@@ -481,7 +481,7 @@ pub fn render_frame(file: &ClipFile, frame: &FrameState, options: RenderOptions)
     };
     let mut renderer = Renderer { file, scale, width, height, report: RenderReport::default(), frame, camera: None };
     let mut canvas = Buffer::new(width, height)?;
-    renderer.children(&file.layers.root, &mut canvas)?;
+    renderer.children(&file.layers.root, &mut canvas, None)?;
     let mut report = renderer.report;
     report.width = width as u32;
     report.height = height as u32;
@@ -525,9 +525,11 @@ impl Renderer<'_> {
     /// A pass-through folder or a correction layer as the base has no image
     /// of its own; its clipping layers are drawn onto the backdrop, masked
     /// by the base's alpha.
-    fn children(&mut self, node: &LayerNode, target: &mut Buffer) -> Result<()> {
+    /// When a pass-through folder is a clipping base, track the alpha of
+    /// its children separately from the backdrop they blend against.
+    fn children(&mut self, node: &LayerNode, target: &mut Buffer, mut shape: Option<&mut [f32]>) -> Result<()> {
         let mut group: Option<Group> = None;
-        for child in &node.children {
+        for (index, child) in node.children.iter().enumerate() {
             let layer = &child.layer;
             if !layer.clipping
                 && let Some(done) = group.take()
@@ -548,7 +550,12 @@ impl Renderer<'_> {
                 (Some(Group::Isolated { buffer, .. }), true) => buffer,
                 _ => &*target,
             };
-            let Some(content) = self.content(child, backdrop)? else {
+            let needs_shape = !layer.clipping
+                && layer.kind.is_folder()
+                && layer.blend == BlendMode::PassThrough.code()
+                && (shape.is_some() || node.children.get(index + 1).is_some_and(|n| n.layer.clipping));
+            let mut folder_alpha = needs_shape.then(|| vec![0.0; self.width * self.height]);
+            let Some(content) = self.content(child, backdrop, folder_alpha.as_deref_mut())? else {
                 if !layer.clipping {
                     group = Some(Group::Empty);
                 }
@@ -559,8 +566,9 @@ impl Renderer<'_> {
                 None => layer.opacity_fraction(),
             };
             let mut coverage = vec![opacity as f32; self.width * self.height];
-            if layer.mask_enabled
-                && !content.masked
+            if content.masked {
+                self.report.masked += 1;
+            } else if layer.mask_enabled
                 && let Some(mask) = self.mask(layer)?
             {
                 self.report.masked += 1;
@@ -570,12 +578,32 @@ impl Renderer<'_> {
             }
             self.report.drawn += 1;
             if !layer.clipping {
+                // A correction covers the backdrop it adjusts, as when used
+                // directly as a clipping base. Nested folders supply their own alpha.
+                if let Some(dest) = shape.as_deref_mut() {
+                    if content.mode.is_some() || layer.kind == LayerKind::Correction {
+                        add_alpha(dest, |i| content.buffer.data[i][3] * coverage[i]);
+                    } else if let Some(alpha) = &folder_alpha {
+                        add_alpha(dest, |i| alpha[i] * coverage[i]);
+                    }
+                }
                 group = Some(match content.mode {
                     Some(mode) => Group::Isolated { buffer: content.buffer, mode, coverage },
                     None => {
-                        let alpha = content.buffer.data.iter().zip(&coverage).map(|(p, c)| p[3] * c).collect();
                         mix(target, &content.buffer, &coverage);
-                        Group::Backdrop { alpha }
+                        let preserve_alpha = folder_alpha.is_some();
+                        if let Some(alpha) = folder_alpha {
+                            // composite_atop already includes the target alpha.
+                            // Use only the folder's share of that alpha here.
+                            for ((c, a), p) in coverage.iter_mut().zip(alpha).zip(&target.data) {
+                                *c = if p[3] > 0.0 { (*c * a / p[3]).min(1.0) } else { 0.0 };
+                            }
+                        } else {
+                            for (c, p) in coverage.iter_mut().zip(&content.buffer.data) {
+                                *c *= p[3];
+                            }
+                        }
+                        Group::Backdrop { alpha: coverage, preserve_alpha }
                     }
                 });
                 // A frame folder's frame lines are drawn over its masked
@@ -585,6 +613,9 @@ impl Renderer<'_> {
                 {
                     if let Some(done) = group.take() {
                         done.flush(target);
+                    }
+                    if let Some(dest) = shape.as_deref_mut() {
+                        add_alpha(dest, |i| lines.data[i][3] * opacity as f32);
                     }
                     target.composite(&lines, BlendMode::Normal, |_| opacity as f32);
                     group = Some(Group::Empty);
@@ -597,11 +628,12 @@ impl Renderer<'_> {
                     Some(mode) => buffer.composite_atop(&content.buffer, mode, |i| coverage[i]),
                     None => mix(buffer, &content.buffer, &coverage),
                 },
-                Some(Group::Backdrop { alpha }) => {
+                Some(Group::Backdrop { alpha, preserve_alpha }) => {
                     for (c, a) in coverage.iter_mut().zip(alpha.iter()) {
                         *c *= a;
                     }
                     match content.mode {
+                        Some(mode) if *preserve_alpha => target.composite_atop(&content.buffer, mode, |i| coverage[i]),
                         Some(mode) => target.composite(&content.buffer, mode, |i| coverage[i]),
                         None => mix(target, &content.buffer, &coverage),
                     }
@@ -618,7 +650,7 @@ impl Renderer<'_> {
 
     /// The layer's own image: pixels, a folder's composite, or None.
     /// `mode` None means pass-through (the buffer already includes the backdrop).
-    fn content(&mut self, node: &LayerNode, backdrop: &Buffer) -> Result<Option<Content>> {
+    fn content(&mut self, node: &LayerNode, backdrop: &Buffer, shape: Option<&mut [f32]>) -> Result<Option<Content>> {
         let layer = &node.layer;
         *self.report.blend_modes.entry(layer.blend).or_default() += 1;
         let mode = BlendMode::from_code(layer.blend).unwrap_or_else(|| {
@@ -638,11 +670,11 @@ impl Renderer<'_> {
                 node.walk(0, &mut |n, _| masks |= n.layer.mask_enabled && n.layer.has_mask());
                 let mut buffer = Buffer::new(self.width, self.height)?;
                 if masks {
-                    self.children(node, &mut buffer)?;
+                    self.children(node, &mut buffer, None)?;
                     buffer = self.warp_buffer(&buffer, &camera)?;
                 } else {
                     self.camera = Some(camera);
-                    let result = self.children(node, &mut buffer);
+                    let result = self.children(node, &mut buffer, None);
                     self.camera = None;
                     result?;
                 }
@@ -652,11 +684,27 @@ impl Renderer<'_> {
             // below; any other mode makes the folder an isolated group.
             if mode == BlendMode::PassThrough {
                 let mut buffer = backdrop.clone();
-                self.children(node, &mut buffer)?;
+                // A clipped folder's children blend with the straight base
+                // colour. Restore the base alpha once, after all children.
+                if layer.clipping {
+                    for p in &mut buffer.data {
+                        let a = p[3];
+                        if a > 0.0 {
+                            *p = [p[0] / a, p[1] / a, p[2] / a, 1.0];
+                        }
+                    }
+                }
+                self.children(node, &mut buffer, shape)?;
+                if layer.clipping {
+                    for (p, base) in buffer.data.iter_mut().zip(&backdrop.data) {
+                        let a = base[3];
+                        *p = [p[0] * a, p[1] * a, p[2] * a, a];
+                    }
+                }
                 return Ok(Some(Content { buffer, mode: None, masked: false }));
             }
             let mut buffer = Buffer::new(self.width, self.height)?;
-            self.children(node, &mut buffer)?;
+            self.children(node, &mut buffer, None)?;
             return Ok(Some(Content { buffer, mode: Some(mode), masked: false }));
         }
         if layer.kind == LayerKind::Paper {
@@ -699,11 +747,41 @@ impl Renderer<'_> {
             }
             return Ok(Some(Content { buffer, mode: None, masked: false }));
         }
+        let effects = self.effects(layer);
+        let gradient = if layer.kind == LayerKind::Gradient {
+            layer.row.blob("GradationFillInfo").and_then(|data| Gradient::parse(data).ok())
+        } else {
+            None
+        };
+        let transform = self.frame.transforms.get(&layer.main_id).map(|t| t.map);
+        let plain =
+            self.camera.is_some() && layer.kind == LayerKind::Raster && !effects.any() && layer_colors(layer).is_none();
+        // Prefer a readable gradient to cached pixels. For moving rasters
+        // combine both maps so the original is sampled only once.
+        if gradient.is_none()
+            && (transform.is_some() || plain)
+            && let Some((buffer, masked)) = self.keyframed(layer, &transform.unwrap_or(Affine::IDENTITY), &effects)?
+        {
+            return Ok(Some(Content { buffer, mode: Some(mode), masked }));
+        }
+        let Some(mut content) = self.paint(layer, mode, &effects, gradient)? else { return Ok(None) };
+        if let Some(camera) = self.camera {
+            content.buffer = self.warp_buffer(&content.buffer, &camera)?;
+        }
+        Ok(Some(content))
+    }
+
+    /// A paint layer in canvas coordinates, before the camera transform.
+    fn paint(
+        &mut self,
+        layer: &Layer,
+        mode: BlendMode,
+        effects: &Effects,
+        gradient: Option<Gradient>,
+    ) -> Result<Option<Content>> {
         // Gradient layers are drawn from their settings, as CSP does when it
         // opens a file; the pixels some files store are a cache.
-        if layer.kind == LayerKind::Gradient
-            && let Some(mut gradient) = layer.row.blob("GradationFillInfo").and_then(|data| Gradient::parse(data).ok())
-        {
+        if let Some(mut gradient) = gradient {
             // Its points are relative to the layer's offset (a moved layer),
             // as vector points are.
             let (dx, dy) = (layer.offset.0 as f64, layer.offset.1 as f64);
@@ -714,45 +792,23 @@ impl Renderer<'_> {
             let opaque = gradient.fill && gradient.ramp.stops.first().is_some_and(|stop| stop.color[3] >= 1.0)
                 || gradient.ramp.stops.iter().all(|stop| stop.color[3] >= 1.0);
             let canvas_pixels = self.file.canvas.width_px as u64 * self.file.canvas.height_px as u64;
-            let effects = self.effects(layer);
             // A border shows only where the layer has holes. Effects need the
             // full-size image (see `pixels`), which very large canvases
             // cannot afford: those are drawn without them.
             let shown = effects.tone.is_some() || effects.border.is_some() && (layer.mask_enabled || !opaque);
             if shown && canvas_pixels <= EFFECT_PIXELS_MAX {
                 let image = gradient.draw(self.file.canvas.width_px, self.file.canvas.height_px, 1.0);
-                let (buffer, masked) = self.with_effects(layer, image, (0, 0), &effects)?;
+                let (buffer, masked) = self.with_effects(layer, image, (0, 0), effects)?;
                 return Ok(Some(Content { buffer, mode: Some(mode), masked }));
             }
             let image = gradient.draw(self.width as u32, self.height as u32, self.scale);
             return Ok(Some(Content {
-                buffer: self.place(image, (0, 0), self.scale)?,
+                buffer: self.place_colored(layer, image, (0, 0), self.scale)?,
                 mode: Some(mode),
                 masked: false,
             }));
         }
-        if let Some(camera) = self.camera {
-            let transform = self.frame.transforms.get(&layer.main_id).map(|t| t.map);
-            let plain = layer.kind == LayerKind::Raster && !self.effects(layer).any() && layer_colors(layer).is_none();
-            if transform.is_some() || plain {
-                let map = transform.unwrap_or(Affine::IDENTITY);
-                if let Some(buffer) = self.keyframed(layer, &map, Some(&camera))? {
-                    return Ok(Some(Content { buffer, mode: Some(mode), masked: false }));
-                }
-            }
-            // Other layers are drawn as usual and then seen through the camera.
-            self.camera = None;
-            let content = self.content(node, backdrop);
-            self.camera = Some(camera);
-            return content?.map(|c| Ok(Content { buffer: self.warp_buffer(&c.buffer, &camera)?, ..c })).transpose();
-        }
-        if let Some(transform) = self.frame.transforms.get(&layer.main_id)
-            && let Some(buffer) = self.keyframed(layer, &transform.map, None)?
-        {
-            return Ok(Some(Content { buffer, mode: Some(mode), masked: false }));
-        }
-        let effects = self.effects(layer);
-        if let Some((buffer, masked)) = self.pixels(layer, &effects)? {
+        if let Some((buffer, masked)) = self.pixels(layer, effects)? {
             return Ok(Some(Content { buffer, mode: Some(mode), masked }));
         }
         // Layers drawn from other data than pixels. With effects they are
@@ -766,7 +822,7 @@ impl Renderer<'_> {
             }
             match text {
                 Some(TextImage::Full(image)) => {
-                    let (buffer, masked) = self.with_effects(layer, image, (0, 0), &effects)?;
+                    let (buffer, masked) = self.with_effects(layer, image, (0, 0), effects)?;
                     return Ok(Some(Content { buffer, mode: Some(mode), masked }));
                 }
                 Some(TextImage::Placed(buffer)) => {
@@ -780,11 +836,15 @@ impl Renderer<'_> {
         // the preview's size samples it differently (3.7–14 dB worse on the
         // corpus files checked, V3).
         if layer.kind == LayerKind::ImageMaterial
-            && !full
-            && let Some((image, origin)) = self.material_at_canvas_size(layer)?
+            && let Some((image, origin)) = self.material_at_canvas_size(layer, full)?
         {
             self.report.material_layers += 1;
-            return Ok(Some(Content { buffer: self.place(image, origin, 1.0)?, mode: Some(mode), masked: false }));
+            let (buffer, masked) = if full {
+                self.with_effects(layer, image, origin, effects)?
+            } else {
+                (self.place_colored(layer, image, origin, 1.0)?, false)
+            };
+            return Ok(Some(Content { buffer, mode: Some(mode), masked }));
         }
         // Vector layers likewise: CSP draws the lines at canvas size, so
         // drawing them at the preview's size makes thin lines too faint
@@ -795,7 +855,11 @@ impl Renderer<'_> {
             && let Some((image, origin)) = draw_layer_at_canvas_size(self.file, layer)?
         {
             self.report.vector_layers += 1;
-            return Ok(Some(Content { buffer: self.place(image, origin, 1.0)?, mode: Some(mode), masked: false }));
+            return Ok(Some(Content {
+                buffer: self.place_colored(layer, image, origin, 1.0)?,
+                mode: Some(mode),
+                masked: false,
+            }));
         }
         let drawn = if layer.kind == LayerKind::ImageMaterial {
             self.material(layer, full)?.inspect(|_| self.report.material_layers += 1)
@@ -808,9 +872,9 @@ impl Renderer<'_> {
         };
         if let Some(image) = drawn {
             let (buffer, masked) = if full {
-                self.with_effects(layer, image, (0, 0), &effects)?
+                self.with_effects(layer, image, (0, 0), effects)?
             } else {
-                (self.place(image, (0, 0), self.scale)?, false)
+                (self.place_colored(layer, image, (0, 0), self.scale)?, false)
             };
             return Ok(Some(Content { buffer, mode: Some(mode), masked }));
         }
@@ -833,7 +897,7 @@ impl Renderer<'_> {
         let balloons: Vec<_> = objects.iter().filter(|object| !object.is_balloon_tail()).collect();
         if !objects.is_empty() && !full && self.scale < 1.0 {
             if let Some((image, origin)) = draw_balloons_at_canvas_size(self.file, layer)? {
-                result = Some(TextImage::Placed(self.place(image, origin, 1.0)?));
+                result = Some(TextImage::Placed(self.place_colored(layer, image, origin, 1.0)?));
             }
         } else if !objects.is_empty() {
             let (w, h, scale) = if full {
@@ -845,7 +909,7 @@ impl Renderer<'_> {
                 result = Some(if full {
                     TextImage::Full(image)
                 } else {
-                    TextImage::Placed(self.place(image, (0, 0), self.scale)?)
+                    TextImage::Placed(self.place_colored(layer, image, (0, 0), self.scale)?)
                 });
             }
         }
@@ -882,10 +946,10 @@ impl Renderer<'_> {
                     canvas.draw_over(&image, origin.0, origin.1);
                     result = Some(TextImage::Full(canvas));
                 }
-                None => result = Some(TextImage::Placed(self.place(image, origin, 1.0)?)),
+                None => result = Some(TextImage::Placed(self.place_colored(layer, image, origin, 1.0)?)),
                 Some(TextImage::Full(canvas)) => canvas.draw_over(&image, origin.0, origin.1),
                 Some(TextImage::Placed(buffer)) => {
-                    buffer.composite(&self.place(image, origin, 1.0)?, BlendMode::Normal, |_| 1.0)
+                    buffer.composite(&self.place_colored(layer, image, origin, 1.0)?, BlendMode::Normal, |_| 1.0)
                 }
             }
         }
@@ -937,7 +1001,7 @@ impl Renderer<'_> {
     /// covers (a whole canvas-sized buffer per material does not fit in
     /// memory for large sheets). The part starts on a 256-pixel boundary so
     /// that halving it keeps the grid of the canvas-sized image.
-    fn material_at_canvas_size(&self, layer: &Layer) -> Result<Option<(RgbaImage, (i64, i64))>> {
+    fn material_at_canvas_size(&self, layer: &Layer, full: bool) -> Result<Option<(RgbaImage, (i64, i64))>> {
         let original = layer.row.int("ResizableOriginalMipmap");
         let Some(data) = layer.row.blob("ResizableImageInfo") else { return Ok(None) };
         let Ok(mut placement) = Placement::parse(data) else { return Ok(None) };
@@ -972,6 +1036,11 @@ impl Renderer<'_> {
                 }
             }
             return Ok(Some((image, (0, 0))));
+        }
+        // A border or tone needs the entire canvas even without repeat.
+        // Fall back to material() for the usual single placement in that case.
+        if full {
+            return Ok(None);
         }
         let (x0, y0, x1, y1) = placement.bounds(offset, 1.0);
         let (x0, y0) = ((x0.clamp(0, width) / 256) * 256, (y0.clamp(0, height) / 256) * 256);
@@ -1013,7 +1082,7 @@ impl Renderer<'_> {
     /// placed at the layer's pixel origin) moved by `map` (original canvas
     /// position → canvas position), sampled bilinearly, and through a
     /// camera (output position → canvas position) when given.
-    fn keyframed(&self, layer: &Layer, map: &Affine, camera: Option<&Affine>) -> Result<Option<Buffer>> {
+    fn keyframed(&self, layer: &Layer, map: &Affine, effects: &Effects) -> Result<Option<(Buffer, bool)>> {
         let original = layer.row.int("TimeLineOriginalMipmap");
         let keyframed = layer.row.truthy("TimeLineLayerKeyFrameEnabled") && original != 0;
         let mipmap = if keyframed { original } else { layer.render_mipmap };
@@ -1021,12 +1090,32 @@ impl Renderer<'_> {
         if offscreen.data.is_none() {
             return Ok(None);
         }
-        let Some(mut inverse) = map.inverse() else { return Ok(Some(Buffer::new(self.width, self.height)?)) };
-        if let Some(camera) = camera {
+        let Some(mut inverse) = map.inverse() else { return Ok(Some((Buffer::new(self.width, self.height)?, false))) };
+        if let Some(camera) = &self.camera {
             inverse = inverse.then_after(camera);
         }
-        let image = offscreen.to_rgba()?;
-        let origin = layer.pixel_origin();
+        let (mut image, origin, mut masked) =
+            self.apply_effects(layer, offscreen.to_rgba()?, layer.pixel_origin(), effects)?;
+        // Keep the mask in original coordinates, even without a border.
+        if !masked && layer.mask_enabled {
+            masked = self.fold_mask(layer, &mut image, origin)?;
+        }
+        // Avoid point-sampling a full-size halftone or thin edge at preview
+        // scale. An unmoved layer uses exactly the static mipmap grid.
+        let mut source_scale = (1.0, 1.0);
+        if effects.any() {
+            if inverse == Affine::IDENTITY {
+                return Ok(Some((self.place(image, origin, 1.0)?, masked)));
+            }
+            // Each row of the inverse gives the source span along that axis.
+            let [a, b, _, d, e, _] = inverse.0;
+            let size = |n: u32, span: f64| ((n as f64 * (self.scale / span).min(1.0)).round() as u32).max(1);
+            let (w, h) = (size(image.width, a.hypot(b)), size(image.height, d.hypot(e)));
+            if w < image.width || h < image.height {
+                source_scale = (w as f64 / image.width as f64, h as f64 / image.height as f64);
+                image = image.try_resize_area(w, h)?;
+            }
+        }
         let (w, h) = (image.width as usize, image.height as usize);
         let fetch = |x: usize, y: usize| {
             let p = image.pixel(x as u32, y as u32);
@@ -1038,11 +1127,12 @@ impl Renderer<'_> {
             for x in 0..self.width {
                 let canvas = ((x as f64 + 0.5) / self.scale, (y as f64 + 0.5) / self.scale);
                 let (sx, sy) = inverse.apply(canvas);
-                let (sx, sy) = (sx - origin.0 as f64 - 0.5, sy - origin.1 as f64 - 0.5);
+                let (sx, sy) =
+                    ((sx - origin.0 as f64) * source_scale.0 - 0.5, (sy - origin.1 as f64) * source_scale.1 - 0.5);
                 buffer.data[y * self.width + x] = bilinear(w, h, &fetch, sx, sy);
             }
         }
-        Ok(Some(buffer))
+        Ok(Some((buffer, masked)))
     }
 
     /// `buffer` seen through a camera: each output position shows the
@@ -1127,15 +1217,37 @@ impl Renderer<'_> {
         // Halve block by block when the wanted scale is a power of two
         // below the level (large canvases read for a preview).
         let halvings = exact_halvings(self.scale / level_scale);
-        let (mut image, level_scale) = if halvings > 0 {
+        let (image, level_scale) = if halvings > 0 {
             (offscreen.to_rgba_halved(halvings)?, level_scale / 2f64.powi(halvings as i32))
         } else {
             (offscreen.to_rgba()?, level_scale)
         };
+        Ok(Some((self.place_colored(layer, image, layer.pixel_origin(), level_scale)?, false)))
+    }
+
+    /// Stored and generated pixels without effects use the same colour rule.
+    fn place_colored(
+        &self,
+        layer: &Layer,
+        mut image: RgbaImage,
+        origin: (i64, i64),
+        level_scale: f64,
+    ) -> Result<Buffer> {
         if let Some(colors) = layer_colors(layer) {
             recolor(&mut image, colors);
         }
-        Ok(Some((self.place(image, layer.pixel_origin(), level_scale)?, false)))
+        self.place(image, origin, level_scale)
+    }
+
+    fn with_effects(
+        &self,
+        layer: &Layer,
+        image: RgbaImage,
+        origin: (i64, i64),
+        effects: &Effects,
+    ) -> Result<(Buffer, bool)> {
+        let (image, origin, masked) = self.apply_effects(layer, image, origin, effects)?;
+        Ok((self.place(image, origin, 1.0)?, masked))
     }
 
     /// Draw the effects of a full-size layer image whose top-left is at
@@ -1143,13 +1255,13 @@ impl Renderer<'_> {
     /// applied first, so the border follows the masked shape (CSP draws
     /// the border of a masked fill layer around the mask's hole), and the
     /// result is not masked again.
-    fn with_effects(
+    fn apply_effects(
         &self,
         layer: &Layer,
         mut image: RgbaImage,
         origin: (i64, i64),
         effects: &Effects,
-    ) -> Result<(Buffer, bool)> {
+    ) -> Result<(RgbaImage, (i64, i64), bool)> {
         if let Some(tone) = &effects.tone {
             image = tone.draw(&image, origin);
         }
@@ -1157,12 +1269,12 @@ impl Renderer<'_> {
             recolor(&mut image, colors);
         }
         let Some((border, apply_opacity)) = &effects.border else {
-            return Ok((self.place(image, origin, 1.0)?, false));
+            return Ok((image, origin, false));
         };
         let masked = layer.mask_enabled && self.fold_mask(layer, &mut image, origin)?;
         let (bordered, margin) = draw_border(&image, border, *apply_opacity);
         let origin = (origin.0 - margin as i64, origin.1 - margin as i64);
-        Ok((self.place(bordered, origin, 1.0)?, masked))
+        Ok((bordered, origin, masked))
     }
 
     /// Multiply the alpha of a full-size image at canvas `origin` by the
@@ -1305,8 +1417,7 @@ fn exact_halvings(factor: f64) -> u32 {
 struct Content {
     buffer: Buffer,
     mode: Option<BlendMode>,
-    /// The layer mask is already in the buffer (a border was drawn around
-    /// the masked image).
+    /// The mask was applied before drawing a border or moving the layer.
     masked: bool,
 }
 
@@ -1314,9 +1425,9 @@ struct Content {
 enum Group {
     /// The base's own image, drawn with its mode and coverage at the end.
     Isolated { buffer: Buffer, mode: BlendMode, coverage: Vec<f32> },
-    /// The base was mixed into the backdrop (pass-through or correction);
-    /// clipping layers are masked by its alpha.
-    Backdrop { alpha: Vec<f32> },
+    /// A pass-through folder contributes a share of the backdrop alpha.
+    /// Corrections instead use the existing backdrop as their clipping mask.
+    Backdrop { alpha: Vec<f32>, preserve_alpha: bool },
     /// The base is hidden or has no image.
     Empty,
 }
@@ -1326,6 +1437,13 @@ impl Group {
         if let Group::Isolated { buffer, mode, coverage } = self {
             target.composite(&buffer, mode, |i| coverage[i]);
         }
+    }
+}
+
+/// Alpha of a group rendered over transparency, independent of RGB blending.
+fn add_alpha(dest: &mut [f32], alpha: impl Fn(usize) -> f32) {
+    for (i, d) in dest.iter_mut().enumerate() {
+        *d += (1.0 - *d) * alpha(i);
     }
 }
 

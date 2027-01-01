@@ -12,6 +12,12 @@ raise the minor version).
 
 - Rendering now uses the blend mode of a correction layer instead of
   treating it as Normal. The backdrop keeps its alpha.
+- Layer colours apply to generated images, gradients, text and vectors.
+  Repeated image materials keep their pattern under borders and tones.
+- Clipping a pass-through folder preserves the base alpha. Using one as
+  a clipping base excludes pixels contributed solely by the backdrop.
+- Keyframed pixels keep their layer colour, tone, mask and border. Gradients
+  follow their folder's 2D camera.
 
 ## [0.2.1] - 2026-12-25
 
